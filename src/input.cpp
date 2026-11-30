@@ -19,7 +19,7 @@ static uint32_t tbUsed[4] = {0, 0, 0, 0};
 static uint8_t tbStep = 2;
 static bool clickDown = false, holdSent = false;
 static uint32_t clickChangeMs = 0;
-#define HOLD_MS 3000 // trackball held this long: IN_HOLD (screen lock) instead of a click
+#define HOLD_MS 1500 // trackball held this long: IN_HOLD (screen lock) instead of a click
 
 static void IRAM_ATTR isrUp() { tbEdges[0]++; tbEdgeMs[0] = millis(); }
 static void IRAM_ATTR isrDown() { tbEdges[1]++; tbEdgeMs[1] = millis(); }

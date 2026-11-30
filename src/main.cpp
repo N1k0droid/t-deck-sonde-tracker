@@ -67,7 +67,7 @@
 #define FW_VERSION "0.95"
 // Build number of the beta: a new one for every firmware handed out, never two files with the same name
 // (user's rule, 24/11/2026). 0 = none (from 1.0.0). Shown everywhere as FW_NAME, e.g. "0.93-beta2".
-#define FW_BETA 5
+#define FW_BETA 10
 #define FW_STR2(x) #x
 #define FW_STR(x) FW_STR2(x)
 #if FW_BETA > 0
@@ -89,16 +89,16 @@
 #define RB_SWAP(c) ((((c) & 0x1F) << 11) | ((c) & 0x07E0) | (((c) >> 11) & 0x1F))
 struct Theme {
     const char *name;
-    uint16_t bg, panel, line, label, text, dim, accent, good, warn, bad, pos, pred, msg;
+    uint16_t bg, panel, line, label, text, dim, accent, good, warn, bad, pos, pred, msg, bt;
 };
 static const Theme THEMES[] = {
     {"Desert", RB_SWAP(0x0863), RB_SWAP(0x1106), RB_SWAP(0x322B), RB_SWAP(0x7C74), 0xFFFF, RB_SWAP(0xCE9C),
      RB_SWAP(0x3E5F), RB_SWAP(0x3E8D), 0xFCE8, 0xFACB, RB_SWAP(0xFEC9), RB_SWAP(0xE35C),
-     RB_SWAP(0xFFE0)},
+     RB_SWAP(0xFFE0), 0x2C7F},
     // Olive: the Desert family without blue touches, amber accents.
-    {"Olive", 0x2902, 0x41E4, 0x6B08, 0xACAD, 0xFFFF, 0xE696, 0xFD80, 0x3E8D, 0xFCE8, 0xFACB, 0xFEC9, 0xE35C, 0xFF2F},
-    {"Navy", 0x0863, 0x1106, 0x322B, 0x7C74, 0xFFFF, 0xCE9C, 0x3E5F, 0x3E8D, 0xFCE8, 0xFACB, 0xFEC9, 0xE35C, 0xFFE0},
-    {"Sun", 0xFFFF, 0xE73C, 0x9CD3, 0x4208, 0x0000, 0x2104, 0x0019, 0x03E0, 0xCAC0, 0xB800, 0x7A60, 0x8010, 0x0013},
+    {"Olive", 0x2902, 0x41E4, 0x6B08, 0xACAD, 0xFFFF, 0xE696, 0xFD80, 0x3E8D, 0xFCE8, 0xFACB, 0xFEC9, 0xE35C, 0xFF2F, 0x2C7F},
+    {"Navy", 0x0863, 0x1106, 0x322B, 0x7C74, 0xFFFF, 0xCE9C, 0x3E5F, 0x3E8D, 0xFCE8, 0xFACB, 0xFEC9, 0xE35C, 0xFFE0, 0x2C7F},
+    {"Sun", 0xFFFF, 0xE73C, 0x9CD3, 0x4208, 0x0000, 0x2104, 0x0019, 0x03E0, 0xCAC0, 0xB800, 0x7A60, 0x8010, 0x0013, 0x041F},
 };
 #define THEME_COUNT (int)(sizeof(THEMES) / sizeof(THEMES[0]))
 static const Theme *th = &THEMES[0];
@@ -115,6 +115,7 @@ static const Theme *th = &THEMES[0];
 #define UI_POS (th->pos)       // coordinates
 #define UI_PRED (th->pred)     // predicted landing
 #define UI_MSG (th->msg)       // messages
+#define UI_BT (th->bt)         // blue: a hunting app is linked
 // Files of this firmware on the SD card: one folder per build, public or private (user's request, 24/11/2026); /maps and
 // /downloads stay at the root, shared with other firmware. sdLayout() fills the paths at boot.
 #define SD_DIR_PUBLIC "/t-deck-sonde-tracker"
@@ -727,7 +728,9 @@ static void pushUploaderCfg()
     u.mobile = cfg.shMobile;
     u.aprs = cfg.aprsUp;
     u.aprsFi = cfg.aprsFi;
-    u.wifiSleep = cfg.wifiPs;
+    // Bluetooth next to Wi-Fi needs the Wi-Fi modem sleep: without it the Wi-Fi library stops the chip ("Should
+    // enable WiFi modem sleep when both WiFi and Bluetooth are enabled", reboot loop seen 30/11/2026).
+    u.wifiSleep = cfg.wifiPs || cfg.apps >= 1 || ble_running();
 #if PRED_SERVER
     u.predSrv = cfg.psOn;
     predsrv_configure(cfg.psOn, cfg.psUrl, cfg.psTok, cfg.call, FW_VERSION);
@@ -939,7 +942,7 @@ static const uint16_t SCREEN_OFF_S[4] = {0, 60, 300, 600};
 static uint32_t lastActivityMs = 0;
 static bool dimmed = false; // screen off or dimmed: the first key or touch only wakes it
 
-// ---- Screen lock (v0.84, trackball from v0.86): the trackball held 3 s locks and unlocks keyboard, trackball
+// ---- Screen lock (v0.84, trackball from v0.86): the trackball held 1.5 s locks and unlocks keyboard, trackball
 // and touch (radio, alarms, uploads
 // keep working). Never saved: unlocked at every start. Optional automatic lock after a time without input.
 static const uint16_t AUTOLOCK_S[4] = {0, 60, 120, 300};
@@ -1654,6 +1657,62 @@ static int deckBattPct()
     return p < 0 ? 0 : p > 100 ? 100 : p;
 }
 
+// Status bar places (x, pixels): every tag keeps its own place, empty when off, so nothing moves.
+#define SB_SER_X 78  // sonde serial
+#define SB_SER_W 86
+#define SB_WEB_X 168 // WEB / DBG / padlock
+#define SB_UP_X 198  // RS (radiosondy.info) / SH (SondeHub)
+#define SB_FI_X 218  // FI (aprs.fi)
+#define SB_GPS_X 238
+#define SB_BT_X 266
+#define SB_SCROLL_PX_S 15    // long serial: scroll speed
+#define SB_SCROLL_HOLD 2000  // ms still at the start
+#define SB_SCROLL_GAP 24     // pixels between the end and the next start
+
+// A tag centred in its place of w pixels.
+static void barTag(int x, int w, uint16_t color, const char *text)
+{
+    gfx.setTextDatum(TC_DATUM);
+    gfx.setTextPadding(0);
+    gfx.setTextColor(color, UI_PANEL);
+    gfx.drawString(text, x + w / 2, 2, 2);
+    gfx.setTextDatum(TL_DATUM);
+}
+
+// A text in a box of w pixels at (x, y): when it does not fit (or always, with force) it scrolls slowly, clipped to
+// the box. Still for SB_SCROLL_HOLD ms from sinceMs, then it moves and starts again after a gap. The position comes
+// from the time, so the regular redraws move it. Colours: the caller's setTextColor().
+static void drawScrolling(const char *t, int x, int y, int w, uint8_t font, uint32_t sinceMs, bool force = false)
+{
+    int tw = gfx.textWidth(t, font);
+    int off = 0;
+    bool scroll = force || tw > w;
+    if (scroll) {
+        uint32_t cycle = SB_SCROLL_HOLD + (uint32_t)(tw + SB_SCROLL_GAP) * 1000 / SB_SCROLL_PX_S;
+        uint32_t ph = (millis() - sinceMs) % cycle;
+        off = ph < SB_SCROLL_HOLD ? 0 : (int)((ph - SB_SCROLL_HOLD) * SB_SCROLL_PX_S / 1000);
+    }
+    gfx.setTextDatum(TL_DATUM);
+    gfx.setTextPadding(0);
+    gfx.setViewport(x, y, w, gfx.fontHeight(font));
+    gfx.drawString(t, -off, 0, font);
+    if (scroll && off > 0) gfx.drawString(t, tw + SB_SCROLL_GAP - off, 0, font);
+    gfx.resetViewport();
+}
+
+// The serial in its place; one longer than 8 characters (or wider than the place) scrolls, never over the tags.
+static void drawSerial(const char *t)
+{
+    static char shown[24] = "";
+    static uint32_t startMs = 0;
+    if (strcmp(shown, t)) {
+        snprintf(shown, sizeof(shown), "%s", t);
+        startMs = millis();
+    }
+    gfx.setTextColor(UI_TEXT, UI_PANEL);
+    drawScrolling(t, SB_SER_X, 2, SB_SER_W, 2, startMs, strlen(t) > 8);
+}
+
 static void drawStatusBar()
 {
     char b[96];
@@ -1675,47 +1734,43 @@ static void drawStatusBar()
     gfx.fillCircle(9, 10, 4, dot);
     snprintf(b, sizeof(b), "%.3f", cfg.freq);
     cardText(18, 2, 50, 2, UI_ACCENT, b);
-    if (!radioOk) cardText(78, 2, 80, 2, UI_BAD, "RADIO ERR");
+    if (!radioOk) cardText(SB_SER_X, 2, SB_SER_W, 2, UI_BAD, "RADIO ERR");
     else {
         snprintf(b, sizeof(b), "%s", track.manual ? "TARGET" : huntId()[0] ? huntId() : "no sonde");
-        fitText(b, 2, 80); // long DFM/M10 serials stop before DBG
-        cardText(78, 2, 80, 2, UI_TEXT, b);
+        drawSerial(b);
     }
-    if (screenLocked) { // padlock in place of DBG
-        cardText(160, 2, 34, 2, UI_ACCENT, "");
-        gfx.drawRoundRect(167, 2, 10, 12, 4, UI_WARN); // shackle
-        gfx.drawRoundRect(168, 3, 8, 10, 3, UI_WARN);
-        gfx.fillRoundRect(165, 8, 14, 10, 2, UI_WARN); // body
-        gfx.fillRect(171, 11, 2, 4, UI_PANEL);        // keyhole
-    } else {
-        cardText(160, 2, 34, 2, UI_ACCENT, cfg.dbgServer ? "DBG" : cfg.webUi ? "WEB" : "");
+    if (screenLocked) { // padlock in place of WEB / DBG
+        int lx = SB_WEB_X + 7;
+        gfx.drawRoundRect(lx + 2, 2, 10, 12, 4, UI_WARN); // shackle
+        gfx.drawRoundRect(lx + 3, 3, 8, 10, 3, UI_WARN);
+        gfx.fillRoundRect(lx, 8, 14, 10, 2, UI_WARN); // body
+        gfx.fillRect(lx + 6, 11, 2, 4, UI_PANEL);     // keyhole
+    } else if (cfg.dbgServer || cfg.webUi) {
+        barTag(SB_WEB_X, 26, UI_ACCENT, cfg.dbgServer ? "DBG" : "WEB");
     }
-    if (cfg.shUpload || cfg.aprsUp || cfg.aprsFi) {
-        // Every upload that is on: one in the normal size, two or three stacked in the small font.
-        const char *tag[3];
-        int nt = 0;
-        if (cfg.shUpload) tag[nt++] = "SH";
-        if (cfg.aprsUp) tag[nt++] = "RS";
-        if (cfg.aprsFi) tag[nt++] = "FI";
-        if (nt == 1) {
-            cardText(196, 2, 18, 2, UI_BAD, tag[0]);
-        } else {
-            gfx.setTextPadding(0);
-            gfx.setTextColor(UI_BAD, UI_PANEL);
-            gfx.drawString(tag[0], 197, 1, 1);
-            gfx.drawString(nt == 3 ? "RS+" : tag[1], 197, 11, 1);
-        }
-    } else {
-        // BT: dim while waiting, green once an app is linked (Bluetooth or the Wi-Fi rdz link).
+    // Uploads, each in its own place so nothing moves: radiosondy.info and SondeHub share one (SondeHub is
+    // suspended; both on: stacked in the small font), aprs.fi has its own.
+    if (cfg.aprsUp && cfg.shUpload) {
+        gfx.setTextPadding(0);
+        gfx.setTextDatum(TC_DATUM);
+        gfx.setTextColor(UI_BAD, UI_PANEL);
+        gfx.drawString("RS", SB_UP_X + 9, 1, 1);
+        gfx.drawString("SH", SB_UP_X + 9, 11, 1);
+        gfx.setTextDatum(TL_DATUM);
+    } else if (cfg.aprsUp || cfg.shUpload) {
+        barTag(SB_UP_X, 18, UI_BAD, cfg.aprsUp ? "RS" : "SH");
+    }
+    if (cfg.aprsFi) barTag(SB_FI_X, 18, UI_BAD, "FI");
+    if (gpsSeen) snprintf(b, sizeof(b), "G%u", nmea.fix.sats);
+    else snprintf(b, sizeof(b), "G--");
+    cardText(SB_GPS_X, 2, 26, 2, myFixOk() ? UI_GOOD : gpsSeen ? UI_WARN : UI_LABEL, b);
+    if (cfg.apps) {
+        // BT: grey while waiting, blue once an app is linked (Bluetooth or the Wi-Fi rdz link).
         BleStatus bs;
         ble_status(&bs);
         bool linked = bs.subscribed || rdz_link_client();
-        cardText(196, 2, 18, 2, linked ? UI_GOOD : UI_LABEL, cfg.apps ? "BT" : "");
+        barTag(SB_BT_X, 18, linked ? UI_BT : UI_LABEL, "BT");
     }
-    cardText(216, 2, 18, 2, sdOk ? UI_GOOD : UI_BAD, "SD");
-    if (gpsSeen) snprintf(b, sizeof(b), "G%u", nmea.fix.sats);
-    else snprintf(b, sizeof(b), "G--");
-    cardText(238, 2, 40, 2, myFixOk() ? UI_GOOD : gpsSeen ? UI_WARN : UI_LABEL, b);
     int pct = deckBattPct();
     int w = pct * 18 / 100;
     gfx.drawRect(286, 5, 22, 10, UI_DIM);
@@ -1725,7 +1780,7 @@ static void drawStatusBar()
 }
 
 // ---- Bottom bar: Back on the left, Home on the right, the page's text in between ----
-#define NAV_Y 220
+#define NAV_Y 216 // the pages end by row 215: buttons and text (217-234) sit in the middle of the space below
 #define NAV_BTN_W 36
 #define NAV_HIT_Y 206 // touch areas reach a bit above the bar: easier to hit with a finger
 #define NAV_HIT_W 52
@@ -1756,6 +1811,19 @@ static void drawNavBar()
     bool m = msgActive();
     int x = screen == SCR_HOME ? 6 : NAV_BTN_W + 8;
     int w = screen == SCR_HOME ? 308 : 320 - 2 * (NAV_BTN_W + 8);
+    if (!sdOk) {
+        // No card (or a broken one): NO SD blinking at the right, just before the place of Home, on every page. Its
+        // place stays reserved while it is off, so the page text does not move.
+        int xr = 320 - 2 - NAV_BTN_W - 4;
+        if ((millis() / 600) % 2 == 0) {
+            gfx.setTextDatum(TR_DATUM);
+            gfx.setTextPadding(0);
+            gfx.setTextColor(UI_BAD, UI_BG);
+            gfx.drawString("NO SD", xr, NAV_Y + 2, 2);
+            gfx.setTextDatum(TL_DATUM);
+        }
+        w = xr - gfx.textWidth("NO SD", 2) - 6 - x;
+    }
     gfx.setTextColor(m ? UI_MSG : navColor, UI_BG);
     gfx.setTextPadding(w);
     gfx.setViewport(x, NAV_Y, w, 240 - NAV_Y); // long texts are cut, they do not run over the buttons
@@ -3977,7 +4045,7 @@ static void settingsAction(int item)
         return;
     }
     if (item == 33) {
-        static const char *const M[4] = {"auto lock off (trackball 3 s locks)", "auto lock after 1 min without input",
+        static const char *const M[4] = {"auto lock off (trackball 1.5 s locks)", "auto lock after 1 min without input",
                                          "auto lock after 2 min without input", "auto lock after 5 min without input"};
         return cycleSetting(cfg.autoLock, 4, M);
     }
@@ -4313,7 +4381,7 @@ static void setLocked(bool on)
 {
     screenLocked = on;
     logRemember(on ? "# screen locked" : "# screen unlocked");
-    setMsg(on ? "locked: hold the trackball 3 s to unlock" : "unlocked");
+    setMsg(on ? "locked: hold the trackball 1.5 s to unlock" : "unlocked");
     audio_beep(on ? 900 : 1400, 50);
 }
 
@@ -4416,7 +4484,7 @@ static void handleKey(char k)
                  hide ? '*' : (unsigned char)k, (unsigned)screen);
         fieldActionMs = millis();
     }
-    if (screenLocked) return setMsg("locked: hold the trackball 3 s");
+    if (screenLocked) return setMsg("locked: hold the trackball 1.5 s");
     if (askKind) { // y / n answer at once; Enter takes the button in focus (No unless moved); Back is No
         if (k == 'y' || k == 'Y') askAnswer(true);
         else if (k == 'n' || k == 'N' || k == 0x08 || k == 0x1B) askAnswer(false);
@@ -4633,8 +4701,8 @@ static void handleInput(const InputEvent &e)
                  (unsigned)screen);
         fieldActionMs = millis();
     }
-    if (e.type == IN_HOLD) return setLocked(!screenLocked); // trackball held 3 s: lock / unlock
-    if (screenLocked) return setMsg("locked: hold the trackball 3 s");
+    if (e.type == IN_HOLD) return setLocked(!screenLocked); // trackball held 1.5 s: lock / unlock
+    if (screenLocked) return setMsg("locked: hold the trackball 1.5 s");
     if (askKind) {
         if (e.type == IN_LEFT || e.type == IN_RIGHT || e.type == IN_UP || e.type == IN_DOWN) askYes = !askYes;
         else if (e.type == IN_SELECT) askAnswer(askYes);
@@ -5987,6 +6055,12 @@ static void drawNearby()
                                                          : shTab == 0 ? "no sondes in the last 3 h" : "none in this period");
     int top = listTop(nearFocus, NEAR_ROWS);
     const char *fid = followId();
+    static uint32_t launchListMs = 0; // long site names scroll from the moment the tab is opened
+    static uint8_t lastTab = 0xFF;
+    if (shTab != lastTab) {
+        lastTab = shTab;
+        launchListMs = millis();
+    }
     for (int r = 0; r < NEAR_ROWS && top + r < nearCount; r++) {
         int i = top + r, y = NEAR_Y0 + r * NEAR_ROW_H;
         bool sel = i == nearFocus;
@@ -6011,7 +6085,13 @@ static void drawNearby()
             else snprintf(dd, sizeof(dd), l.tried ? "no pred." : "...");
             gfx.setTextColor(l.pred.ok ? UI_TEXT : UI_LABEL, bg);
             col2(when, 10, 88, false);
-            col2(netr->sites[l.site].name, 102, 110, false);
+            // Site name without the country ("Trapani / Birgi (Italy)"): all the sites are near. A name still too
+            // long scrolls in its column.
+            char nm[sizeof(netr->sites[0].name)];
+            snprintf(nm, sizeof(nm), "%s", netr->sites[l.site].name);
+            char *par = strstr(nm, " (");
+            if (par && nm[strlen(nm) - 1] == ')') *par = 0;
+            drawScrolling(nm, 102, y, 110, 2, launchListMs);
             col2(dd, 216, 92, true);
         } else {
             const ShSonde &s = (shTab == 0 ? netr->sondes : netr->landed)[nearOrder[i]];
@@ -6151,8 +6231,13 @@ static void appCommand(const MySondyCmd &c)
 static void appsPoll()
 {
     bool bleWanted = cfg.apps >= 1;
-    if (bleWanted && !ble_running()) ble_start();
-    if (!bleWanted && ble_running()) ble_stop();
+    // Bluetooth only once the Wi-Fi (if started) has its modem sleep on: see wifiSleep in the uploader settings.
+    bool wifiReady = !(WiFi.getMode() & WIFI_MODE_STA) || WiFi.getSleep() != WIFI_PS_NONE;
+    if (bleWanted && !ble_running() && wifiReady) ble_start();
+    if (!bleWanted && ble_running()) {
+        ble_stop();
+        pushUploaderCfg(); // the Wi-Fi may leave its modem sleep again
+    }
     rdz_link_poll(cfg.apps == 2 && WiFi.status() == WL_CONNECTED);
     if (!cfg.apps) return;
 

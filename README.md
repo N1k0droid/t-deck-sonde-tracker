@@ -108,7 +108,7 @@ If you try the firmware, you can share results, report problems or suggest impro
 > The standard T-Deck, without "Plus", has no built-in GPS. The firmware also runs on this model, but your position is not available.
 
 ## Installation
-Download the firmware from the [Releases](https://github.com/N1k0droid/t-deck-sonde-tracker/releases) page. Beta images are named `t-deck-sonde-tracker-v-<version>-beta<n>.bin`, for example `t-deck-sonde-tracker-v-0.95-beta5.bin`. The 0.x versions are betas; from 1.0.0 on the name becomes `t-deck-sonde-tracker-v-<version>.bin`.
+Download the firmware from the [Releases](https://github.com/N1k0droid/t-deck-sonde-tracker/releases) page. Beta images are named `t-deck-sonde-tracker-v-<version>-beta<n>.bin`, for example `t-deck-sonde-tracker-v-0.95-beta10.bin`. The 0.x versions are betas; from 1.0.0 on the name becomes `t-deck-sonde-tracker-v-<version>.bin`.
 
 The file is a complete flash image, with bootloader, partition table and application. For installation over USB, write it at offset `0x0`.
 
@@ -136,7 +136,7 @@ This method writes the complete image and replaces Launcher, if present.
 ### Method 3: from the command line (esptool)
 ```bash
 pip install esptool
-esptool --chip esp32s3 write-flash 0x0 t-deck-sonde-tracker-v-0.95-beta5.bin
+esptool --chip esp32s3 write-flash 0x0 t-deck-sonde-tracker-v-0.95-beta10.bin
 ```
 Replace the example name with the name of the file you downloaded. Older versions of esptool use `esptool.py` and `write_flash` instead of `esptool` and `write-flash`.
 
@@ -172,7 +172,7 @@ The T-Deck is controlled with the keyboard, the trackball and the touch screen. 
 - On the Home page, tap a button, or select it with the trackball and press it, or press its number.
 - At the bottom of every page there are ◀ Back on the left and ⌂ Home on the right. On the keyboard, Back is Backspace or Esc, Home is the `h` key.
 - The `v` key quickly switches between the three hunting pages, Hunt, Map and Signal. The `m` key opens the map.
-- The trackball moves the selection in lists and the view on the map, where a click changes the centre like the `c` key. In Hunt, Signal and Info, up and down change the frequency by ±1 kHz. Held down for 3 seconds, it locks or unlocks the screen.
+- The trackball moves the selection in lists and the view on the map, where a click changes the centre like the `c` key. In Hunt, Signal and Info, up and down change the frequency by ±1 kHz. Held down for a second and a half, it locks or unlocks the screen.
 - In the preset and saved-network lists, the `$` key deletes the selected item, after a confirmation. You can also do it from the web interface, with the bin next to each item.
 - In Yes/No questions, `y` answers yes, `n` or Back answers no. Enter confirms the highlighted button, which is No at first.
 - A tap on the frequency at the top left starts entering a new frequency, like the `f` key. This does not apply on the Map page.
@@ -204,7 +204,7 @@ The T-Deck is controlled with the keyboard, the trackball and the touch screen. 
 | `r` | resets the counters, the received position and the T-Deck's prediction; a target entered with `t` stays |
 | `l` | raw data log on/off |
 | `Alt`+`B` | keyboard backlight on/off |
-| trackball held 3 s | lock / unlock keys, trackball and touch, with a padlock in the status bar. Radio, alarms and uploads keep working. Always unlocked after a restart |
+| trackball held 1.5 s | lock / unlock keys, trackball and touch, with a padlock in the status bar. Radio, alarms and uploads keep working. Always unlocked after a restart |
 
 ## Pages
 
@@ -215,7 +215,7 @@ The Home page has eight buttons: Hunt, Map, Signal, GPS, Nearby, Info, Settings 
 <img src="docs/img/hunt.png" width="320" align="right">
 
 This is the main page while hunting. From top to bottom it shows:
-- The status bar, with packet light, frequency, sonde serial, GPS satellites and battery.
+- The status bar, with packet light, frequency, sonde serial, GPS satellites and battery. A serial longer than 8 characters scrolls slowly in its place.
 - The distance to the sonde, in large digits, and the compass.
 - The sonde's altitude, vertical speed and horizontal speed.
 - At the bottom, messages, the predicted landing point and hints.
@@ -223,8 +223,10 @@ This is the main page while hunting. From top to bottom it shows:
 Some indicators also appear in the status bar:
 - `WEB` when the web interface is on, `DBG` when the debug pages are on.
 - A padlock when the screen is locked.
-- `SH`, `RS` and `FI` in red when the upload to SondeHub, radiosondy.info or aprs.fi is on. With more than one on, they are shown small, one above the other.
-- `BT` for the link with the hunting apps and `SD` for the card.
+- `RS` in red when the upload to radiosondy.info is on, `FI` when the one to aprs.fi is on. `SH` for SondeHub will appear in the same place as `RS`, once the upload is approved.
+- `BT`, before the battery, when Hunting apps is on: grey while waiting, blue with an app connected.
+
+Each indicator has its own place and stays in the same position even when the others are off. If the SD card is missing or not working, `NO SD` blinks in red at the bottom right.
 
 The T-Deck has no magnetic compass: it works out the direction from the GPS while you move. The compass has two modes:
 - AHEAD (green): you are moving, on foot or by car. The triangle at the top shows your direction, the arrow shows the sonde, and the letters N E S W rotate to show the real cardinal points. Follow the arrow.
@@ -300,7 +302,7 @@ In the value column, "set" marks a row not set yet, "change" a row already set.
 | | 3 | Wi-Fi name | — | Wi-Fi network name, for example the smartphone hotspot |
 | | 4 | Wi-Fi password | set | network password, stored on the device without encryption |
 | | 5 | Internet via Wi-Fi | off | uses the internet through the configured Wi-Fi network. It shows "online" only while a server really answers and "no internet" when none does; after 3 minutes in that state the T-Deck reconnects by itself |
-| | 6 | Wi-Fi power save | off | pauses the Wi-Fi between one router beacon and the next. It lowers consumption, but with some routers the link stops working |
+| | 6 | Wi-Fi power save | off | pauses the Wi-Fi between one router beacon and the next. It lowers consumption, but with some routers the link stops working. With Hunting apps on, power save is always on, because Bluetooth needs it |
 | | 7 | Launch predictions | 24 h | time span in which the Launches tab looks for launches: 12 h, 24 h, 3, 5 or 7 days |
 | | 8 | Near radius | 300 km | maximum distance of the sondes in the Near list: 25, 50, 100, 200, 300, 400 or 500 km. The sonde you follow stays in the list even when it is farther away |
 | | 9 | Landed radius | 400 km | maximum distance of the flights in the Landed list, with the same values as Near radius |
@@ -326,7 +328,7 @@ In the value column, "set" marks a row not set yet, "change" a row already set.
 | | 4 | Theme | Desert | interface colours: Desert, Olive, Navy and Sun, high contrast for sunlight |
 | | 5 | Keyboard light | Alt+B | reminder of the key combination for the keyboard backlight |
 | | 6 | Touch screen | on | turns touch input on or off |
-| | 7 | Auto lock | off | locks keys and touch after a period without use: off, 1, 2 or 5 min. Unlock by holding the trackball down for 3 s |
+| | 7 | Auto lock | off | locks keys and touch after a period without use: off, 1, 2 or 5 min. Unlock by holding the trackball down for 1.5 s |
 | | 8 | Trackball speed | fast | trackball rotation needed for one step: fast, medium, slow |
 | System | 1 | Volume | 7 | volume of alarms, approach indicator and confirmations, from 0 (mute) to 9 |
 | | 2 | Frame volume | 7 | volume of the sound of each received frame, on any page, from 0 (mute) to 9 |
@@ -385,7 +387,7 @@ The T-Deck can act as the receiver for the hunting apps you already use, without
 - Bluetooth: the T-Deck shows up as `MySondyGO-XXXX` and uses the MySondy GO 4.1 protocol. It works with MySondyGO, Hunter Tracker (as a MySondy receiver) and TrovaLaSonda: look for it among the app's Bluetooth devices. The frequency can be changed from the app.
 - BT + Wi-Fi: in addition, on the configured Wi-Fi network, the T-Deck behaves like a TTGO rdz receiver, with `http://<ip>/live.json` and TCP port 14570, for the apps that support it.
 
-`BT` appears in the status bar: grey while waiting, green with an app connected.
+`BT` appears in the status bar: grey while waiting, blue with an app connected. With the apps on, the Wi-Fi always uses power save, which Bluetooth needs, even if Wi-Fi power save (Settings > Network) is off.
 
 > [!IMPORTANT]
 > The link with the apps sends nothing to the internet, but **the apps may upload data to SondeHub on their own**: check their settings.

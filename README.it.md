@@ -108,7 +108,7 @@ Se provi il firmware, puoi condividere risultati, segnalare problemi o proporre 
 > Il T-Deck standard, senza "Plus", non dispone di GPS integrato. Il firmware funziona anche su questo modello, ma la tua posizione non è disponibile.
 
 ## Installazione
-Scarica il firmware dalla pagina [Releases](https://github.com/N1k0droid/t-deck-sonde-tracker/releases). Le immagini beta hanno il nome `t-deck-sonde-tracker-v-<versione>-beta<n>.bin`, per esempio `t-deck-sonde-tracker-v-0.95-beta5.bin`. Le versioni 0.x sono beta; dalla 1.0.0 il nome diventa `t-deck-sonde-tracker-v-<versione>.bin`.
+Scarica il firmware dalla pagina [Releases](https://github.com/N1k0droid/t-deck-sonde-tracker/releases). Le immagini beta hanno il nome `t-deck-sonde-tracker-v-<versione>-beta<n>.bin`, per esempio `t-deck-sonde-tracker-v-0.95-beta10.bin`. Le versioni 0.x sono beta; dalla 1.0.0 il nome diventa `t-deck-sonde-tracker-v-<versione>.bin`.
 
 Il file è un'immagine flash completa, con bootloader, tabella delle partizioni e applicazione. Per l'installazione via USB, scrivila all'offset `0x0`.
 
@@ -136,7 +136,7 @@ Questo metodo scrive l'immagine completa e sostituisce Launcher, se presente.
 ### Metodo 3: da riga di comando (esptool)
 ```bash
 pip install esptool
-esptool --chip esp32s3 write-flash 0x0 t-deck-sonde-tracker-v-0.95-beta5.bin
+esptool --chip esp32s3 write-flash 0x0 t-deck-sonde-tracker-v-0.95-beta10.bin
 ```
 Sostituisci il nome di esempio con quello del file scaricato. Le versioni precedenti di esptool usano `esptool.py` e `write_flash` al posto di `esptool` e `write-flash`.
 
@@ -172,7 +172,7 @@ Il T-Deck si controlla con tastiera, trackball e schermo touch. Ogni funzione è
 - Nella Home tocca un pulsante, oppure selezionalo con il trackball e premilo, oppure premi il numero corrispondente.
 - In fondo a ogni pagina ci sono ◀ Indietro a sinistra e ⌂ Home a destra. Da tastiera, Indietro corrisponde a Backspace o Esc, Home al tasto `h`.
 - Il tasto `v` passa rapidamente tra le tre pagine di caccia, Hunt, Map e Signal. Il tasto `m` apre la mappa.
-- Il trackball sposta la selezione negli elenchi e la vista sulla mappa, dove un clic cambia il centro come il tasto `c`. In Hunt, Signal e Info, su e giù cambiano la frequenza di ±1 kHz. Tenuto premuto per 3 secondi, blocca o sblocca lo schermo.
+- Il trackball sposta la selezione negli elenchi e la vista sulla mappa, dove un clic cambia il centro come il tasto `c`. In Hunt, Signal e Info, su e giù cambiano la frequenza di ±1 kHz. Tenuto premuto per un secondo e mezzo, blocca o sblocca lo schermo.
 - Negli elenchi dei preset e delle reti salvate, il tasto `$` elimina la voce selezionata, dopo una conferma. Puoi farlo anche dall'interfaccia web, con il cestino accanto a ogni voce.
 - Nelle domande Sì/No, `y` risponde sì, `n` o Indietro risponde no. Invio conferma il pulsante evidenziato, che all'inizio è No.
 - Un tocco sulla frequenza in alto a sinistra apre l'inserimento di una nuova frequenza, come il tasto `f`. Non vale nella pagina Map.
@@ -204,7 +204,7 @@ Il T-Deck si controlla con tastiera, trackball e schermo touch. Ogni funzione è
 | `r` | azzera contatori, posizione ricevuta e previsione del T-Deck; il bersaglio inserito con `t` resta |
 | `l` | registro dei dati grezzi attivo/disattivo |
 | `Alt`+`B` | retroilluminazione della tastiera accesa/spenta |
-| trackball premuto 3 s | blocca / sblocca tasti, trackball e touch, con un lucchetto nella barra di stato. Radio, allarmi e invii continuano a funzionare. Dopo il riavvio è sempre sbloccato |
+| trackball premuto 1,5 s | blocca / sblocca tasti, trackball e touch, con un lucchetto nella barra di stato. Radio, allarmi e invii continuano a funzionare. Dopo il riavvio è sempre sbloccato |
 
 ## Le pagine
 
@@ -215,7 +215,7 @@ La Home ha otto pulsanti: Hunt, Map, Signal, GPS, Nearby, Info, Settings e Scan.
 <img src="docs/img/hunt.png" width="320" align="right">
 
 È la pagina principale durante la caccia. Dall'alto in basso mostra:
-- La barra di stato, con spia dei pacchetti, frequenza, seriale della sonda, satelliti del GPS e batteria.
+- La barra di stato, con spia dei pacchetti, frequenza, seriale della sonda, satelliti del GPS e batteria. Un seriale più lungo di 8 caratteri scorre lentamente nel suo spazio.
 - La distanza dalla sonda, in grande, e la bussola.
 - Quota, velocità verticale e velocità orizzontale della sonda.
 - In basso, messaggi, punto di atterraggio previsto e suggerimenti.
@@ -223,8 +223,10 @@ La Home ha otto pulsanti: Hunt, Map, Signal, GPS, Nearby, Info, Settings e Scan.
 Nella barra di stato compaiono anche alcuni indicatori:
 - `WEB` quando l'interfaccia web è attiva, `DBG` quando lo sono le pagine di debug.
 - Un lucchetto quando lo schermo è bloccato.
-- `SH`, `RS` e `FI` in rosso quando è attivo l'invio a SondeHub, radiosondy.info o aprs.fi. Se ne sono attivi più di uno, compaiono in piccolo, uno sopra l'altro.
-- `BT` per il collegamento con le app di caccia e `SD` per la scheda.
+- `RS` in rosso quando è attivo l'invio a radiosondy.info, `FI` quando è attivo quello ad aprs.fi. Allo stesso posto di `RS` comparirà `SH` per SondeHub, quando l'invio sarà approvato.
+- `BT`, prima della batteria, quando è attivo Hunting apps: grigio in attesa, blu con un'app collegata.
+
+Ogni indicatore ha il suo posto e resta nella stessa posizione anche quando gli altri sono spenti. Se la scheda SD manca o non funziona, in basso a destra lampeggia `NO SD` in rosso.
 
 Il T-Deck non ha una bussola magnetica: ricava la direzione dal GPS mentre ti sposti. La bussola ha due modalità:
 - AHEAD (verde): sei in movimento, a piedi o in auto. Il triangolo in alto indica la tua direzione, la freccia indica la sonda e le lettere N E S W ruotano per mostrare i punti cardinali reali. Segui la freccia.
@@ -300,7 +302,7 @@ Nella colonna dei valori, "set" indica una voce non ancora impostata, "change" u
 | | 3 | Wi-Fi name | — | nome della rete Wi-Fi, per esempio l'hotspot dello smartphone |
 | | 4 | Wi-Fi password | set | password della rete, salvata nel dispositivo senza cifratura |
 | | 5 | Internet via Wi-Fi | off | usa internet tramite la rete Wi-Fi configurata. Indica "online" solo mentre un server risponde davvero e "no internet" quando non risponde nessuno; dopo 3 minuti in questo stato il T-Deck si ricollega da solo |
-| | 6 | Wi-Fi power save | off | mette in pausa il Wi-Fi tra un beacon del router e il successivo. Riduce i consumi, ma con alcuni router il collegamento smette di funzionare |
+| | 6 | Wi-Fi power save | off | mette in pausa il Wi-Fi tra un beacon del router e il successivo. Riduce i consumi, ma con alcuni router il collegamento smette di funzionare. Con Hunting apps attivo il risparmio è sempre acceso, perché il Bluetooth lo richiede |
 | | 7 | Launch predictions | 24 h | intervallo in cui la scheda Launches cerca i lanci: 12 h, 24 h, 3, 5 o 7 giorni |
 | | 8 | Near radius | 300 km | distanza massima delle sonde nell'elenco Near: 25, 50, 100, 200, 300, 400 o 500 km. La sonda che segui resta nell'elenco anche quando è più lontana |
 | | 9 | Landed radius | 400 km | distanza massima dei voli nell'elenco Landed, con gli stessi valori di Near radius |
@@ -326,7 +328,7 @@ Nella colonna dei valori, "set" indica una voce non ancora impostata, "change" u
 | | 4 | Theme | Desert | colori dell'interfaccia: Desert, Olive, Navy e Sun, ad alto contrasto per la luce del sole |
 | | 5 | Keyboard light | Alt+B | promemoria della combinazione per la retroilluminazione della tastiera |
 | | 6 | Touch screen | on | attiva o disattiva il touch |
-| | 7 | Auto lock | off | blocca tasti e touch dopo un periodo senza uso: off, 1, 2 o 5 min. Si sblocca tenendo premuto il trackball per 3 s |
+| | 7 | Auto lock | off | blocca tasti e touch dopo un periodo senza uso: off, 1, 2 o 5 min. Si sblocca tenendo premuto il trackball per 1,5 s |
 | | 8 | Trackball speed | fast | rotazione del trackball necessaria per un passo: fast, medium, slow |
 | System | 1 | Volume | 7 | volume di allarmi, indicatore di avvicinamento e conferme, da 0 (muto) a 9 |
 | | 2 | Frame volume | 7 | volume del suono di ogni frame ricevuto, in qualsiasi pagina, da 0 (muto) a 9 |
@@ -385,7 +387,7 @@ Il T-Deck può fare da ricevitore per le app di caccia già in uso, senza modifi
 - Bluetooth: il T-Deck compare come `MySondyGO-XXXX` e usa il protocollo MySondy GO 4.1. Funziona con MySondyGO, Hunter Tracker (come ricevitore MySondy) e TrovaLaSonda: cercalo tra i dispositivi Bluetooth dell'app. Dall'app si può cambiare la frequenza.
 - BT + Wi-Fi: in aggiunta, sulla rete Wi-Fi configurata, il T-Deck si comporta come un ricevitore TTGO rdz, con `http://<ip>/live.json` e la porta TCP 14570, per le app che lo supportano.
 
-Nella barra di stato compare `BT`: grigio in attesa, verde con un'app collegata.
+Nella barra di stato compare `BT`: grigio in attesa, blu con un'app collegata. Con le app attive il Wi-Fi usa sempre il risparmio energetico, necessario per il Bluetooth, anche se Wi-Fi power save (Settings > Network) è spento.
 
 > [!IMPORTANT]
 > Il collegamento con le app non invia nulla su internet, ma **le app possono inviare i dati a SondeHub autonomamente**: controlla le loro impostazioni.
