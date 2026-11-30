@@ -108,7 +108,7 @@ Se provi il firmware, puoi condividere risultati, segnalare problemi o proporre 
 > Il T-Deck standard, senza "Plus", non dispone di GPS integrato. Il firmware funziona anche su questo modello, ma la tua posizione non è disponibile.
 
 ## Installazione
-Scarica il firmware dalla pagina [Releases](https://github.com/N1k0droid/t-deck-sonde-tracker/releases). Le immagini beta hanno il nome `t-deck-sonde-tracker-v-<versione>-beta<n>.bin`, per esempio `t-deck-sonde-tracker-v-0.95-beta4.bin`. Le versioni 0.x sono beta; dalla 1.0.0 il nome diventa `t-deck-sonde-tracker-v-<versione>.bin`.
+Scarica il firmware dalla pagina [Releases](https://github.com/N1k0droid/t-deck-sonde-tracker/releases). Le immagini beta hanno il nome `t-deck-sonde-tracker-v-<versione>-beta<n>.bin`, per esempio `t-deck-sonde-tracker-v-0.95-beta5.bin`. Le versioni 0.x sono beta; dalla 1.0.0 il nome diventa `t-deck-sonde-tracker-v-<versione>.bin`.
 
 Il file è un'immagine flash completa, con bootloader, tabella delle partizioni e applicazione. Per l'installazione via USB, scrivila all'offset `0x0`.
 
@@ -136,7 +136,7 @@ Questo metodo scrive l'immagine completa e sostituisce Launcher, se presente.
 ### Metodo 3: da riga di comando (esptool)
 ```bash
 pip install esptool
-esptool --chip esp32s3 write-flash 0x0 t-deck-sonde-tracker-v-0.95-beta4.bin
+esptool --chip esp32s3 write-flash 0x0 t-deck-sonde-tracker-v-0.95-beta5.bin
 ```
 Sostituisci il nome di esempio con quello del file scaricato. Le versioni precedenti di esptool usano `esptool.py` e `write_flash` al posto di `esptool` e `write-flash`.
 
@@ -173,7 +173,7 @@ Il T-Deck si controlla con tastiera, trackball e schermo touch. Ogni funzione è
 - In fondo a ogni pagina ci sono ◀ Indietro a sinistra e ⌂ Home a destra. Da tastiera, Indietro corrisponde a Backspace o Esc, Home al tasto `h`.
 - Il tasto `v` passa rapidamente tra le tre pagine di caccia, Hunt, Map e Signal. Il tasto `m` apre la mappa.
 - Il trackball sposta la selezione negli elenchi e la vista sulla mappa, dove un clic cambia il centro come il tasto `c`. In Hunt, Signal e Info, su e giù cambiano la frequenza di ±1 kHz. Tenuto premuto per 3 secondi, blocca o sblocca lo schermo.
-- Preset e reti salvate si eliminano dall'interfaccia web, con il cestino accanto a ogni voce.
+- Negli elenchi dei preset e delle reti salvate, il tasto `$` elimina la voce selezionata, dopo una conferma. Puoi farlo anche dall'interfaccia web, con il cestino accanto a ogni voce.
 - Nelle domande Sì/No, `y` risponde sì, `n` o Indietro risponde no. Invio conferma il pulsante evidenziato, che all'inizio è No.
 - Un tocco sulla frequenza in alto a sinistra apre l'inserimento di una nuova frequenza, come il tasto `f`. Non vale nella pagina Map.
 - Durante l'inserimento di un testo, Esc, Backspace a campo vuoto o un tocco sullo schermo annullano l'operazione.
@@ -190,6 +190,7 @@ Il T-Deck si controlla con tastiera, trackball e schermo touch. Ogni funzione è
 | `p` | preset successivo dello stesso paese |
 | `a` | salva frequenza e tipo di sonda attuali come nuovo preset: inserisci il nome e conferma con `y` |
 | `j` | cerca nei preset: inserisci un nome, per esempio `trapani`, e premi Invio |
+| `$` | negli elenchi dei preset e delle reti salvate: elimina la voce selezionata, dopo una conferma |
 | `y` | tipo di sonda: auto / RS41 / DFM / M10/M20 / iMet54. Nelle domande vale come sì |
 | `x` | avvia la scansione; premuto di nuovo la ferma |
 | `n` | la bussola punta alla sonda oppure al punto di atterraggio previsto |
@@ -253,8 +254,8 @@ Mostra lo stato del ricevitore GPS: fix 2D o 3D oppure ricerca in corso, satelli
 <img src="docs/img/nearby.png" width="320" align="right">
 
 La pagina ha quattro schede, selezionabili con un tocco o con i tasti 1–4:
-- Near: sonde in volo nelle ultime 3 ore entro 300 km. Quelle in discesa sono in arancione, quella seguita in verde. Un tocco su una sonda la imposta come bersaglio e sintonizza la radio sulla sua frequenza; un tocco sulla sonda già seguita interrompe l'inseguimento.
-- Landed: voli atterrati entro 400 km nelle ultime 3 ore, 12 ore, 24 ore o 7 giorni, con il punto di atterraggio. Dai dettagli di un volo puoi impostare quel punto come bersaglio.
+- Near: sonde in volo nelle ultime 3 ore entro 300 km; la distanza si cambia in Near radius (Settings > Network). La sonda che segui resta nell'elenco anche quando è più lontana. Quelle in discesa sono in arancione, quella seguita in verde. Un tocco su una sonda la imposta come bersaglio e sintonizza la radio sulla sua frequenza; un tocco sulla sonda già seguita interrompe l'inseguimento.
+- Landed: voli atterrati entro 400 km, distanza modificabile in Landed radius (Settings > Network), nelle ultime 3 ore, 12 ore, 24 ore o 7 giorni, con il punto di atterraggio. Dai dettagli di un volo puoi impostare quel punto come bersaglio.
 - Launches: lanci programmati dalle stazioni vicine, con l'atterraggio previsto. L'intervallo di tempo considerato dipende da Launch predictions (Settings > Network), 24 ore di default; i lanci vengono calcolati all'apertura della scheda.
 - Search: ricerca di una sonda per numero di serie, per esempio `X1422184`.
 <br clear="right">
@@ -295,28 +296,30 @@ Nella colonna dei valori, "set" indica una voce non ancora impostata, "change" u
 | | 4 | Full frames | on | riceve i frame interi da 320/518 byte (vedi ["Frame completi e sensore d'ozono"](#frame-completi-e-sensore-dozono)). Se disattivato, riceve 255 byte e usa la correzione d'errore |
 | | 5 | Raw frame log | on | salva sulla SD i dati grezzi ricevuti |
 | Network | 1 | Scan networks | — | cerca le reti Wi-Fi vicine, solo quando viene premuto. La rete scelta sostituisce il nome della rete configurata; se è protetta, un riquadro chiede la password |
-| | 2 | Saved networks | — | la prima riga, "+ save this network", salva nome e password della rete configurata, dopo una conferma. Sotto compaiono le reti salvate: quella scelta sostituisce nome e password della rete, anche dopo il riavvio. Le reti sono salvate in `wifi.txt`; per eliminarne una usa il cestino nell'interfaccia web |
+| | 2 | Saved networks | — | la prima riga, "+ save this network", salva nome e password della rete configurata, dopo una conferma. Sotto compaiono le reti salvate: quella scelta sostituisce nome e password della rete, anche dopo il riavvio. Le reti sono salvate in `wifi.txt`; per eliminarne una selezionala e premi `$`, oppure usa il cestino nell'interfaccia web |
 | | 3 | Wi-Fi name | — | nome della rete Wi-Fi, per esempio l'hotspot dello smartphone |
 | | 4 | Wi-Fi password | set | password della rete, salvata nel dispositivo senza cifratura |
 | | 5 | Internet via Wi-Fi | off | usa internet tramite la rete Wi-Fi configurata. Indica "online" solo mentre un server risponde davvero e "no internet" quando non risponde nessuno; dopo 3 minuti in questo stato il T-Deck si ricollega da solo |
 | | 6 | Wi-Fi power save | off | mette in pausa il Wi-Fi tra un beacon del router e il successivo. Riduce i consumi, ma con alcuni router il collegamento smette di funzionare |
 | | 7 | Launch predictions | 24 h | intervallo in cui la scheda Launches cerca i lanci: 12 h, 24 h, 3, 5 o 7 giorni |
-| | 8 | Hunting apps | off | collegamento con le app di caccia: off, Bluetooth, Bluetooth + Wi-Fi |
-| | 9 | Callsign | — | il tuo nominativo, unico per tutti gli invii. Viene salvato in maiuscolo, per esempio `IT9ABC-9` |
-| | 10 | APRS passcode | set | passcode APRS-IS del tuo nominativo, necessario per radiosondy.info e aprs.fi. È un numero calcolato dal nominativo: puoi ottenerlo con un calcolatore di passcode APRS, ne esistono molti online, o dal tuo servizio APRS. Richiede un nominativo di radioamatore |
-| | 11 | SondeHub upload | awaiting approval | sospeso: SondeHub non ha ancora approvato questo firmware, quindi la voce non si può attivare. Premendola compaiono le indicazioni per contribuire: vedi ["SondeHub: serve aiuto"](#sondehub-serve-aiuto) |
-| | 12 | SondeHub JSON log | on | salva ogni frame ricevuto, nel formato di SondeHub, in `sondehub/<seriale>.json` sulla SD, circa 2 MB per ora di ricezione. Sono i file da inviarmi per l'approvazione: vedi ["SondeHub: serve aiuto"](#sondehub-serve-aiuto) |
-| | 13 | radiosondy.info upload | off | invia a radiosondy.info le sonde ricevute come oggetti APRS, uno per sonda ogni 30 s. L'attivazione chiede conferma |
-| | 14 | aprs.fi upload | off | invia ad aprs.fi la posizione della tua stazione, con l'icona scelta più sotto, tramite la rete APRS-IS principale (server europei). L'attivazione chiede conferma. Invia solo la stazione: le sonde vanno a radiosondy.info |
-| | 15 | aprs.fi comment | on | aggiunge un commento adatto alla situazione: caccia in corso (stazione mobile), ricezione (stazione fissa) o ricerca di sonde. I testi sono in `aprsfi.txt` |
-| | 16 | Only sondes in flight | on | invia solo le sonde viste in volo; se disattivato, invia anche una sonda a terra |
-| | 17 | Send my position | off | servizi che ricevono la posizione della tua stazione: off, all (radiosondy.info e aprs.fi), solo radiosondy, solo aprs.fi. L'opzione SondeHub resta grigia finché SondeHub non approva il firmware. aprs.fi riceve solo questa posizione, quindi il suo invio richiede all o aprs.fi. Con all, la posizione viene scritta anche nei file JSON per SondeHub |
-| | 18 | Station | mobile | mobile compare come auto inseguitrice, fixed come ricevitore. Su radiosondy.info e aprs.fi la stazione fissa usa sempre l'icona della parabola `` /` ``, perché radiosondy.info elenca così i ricevitori. La stazione mobile invia anche velocità, direzione e quota |
-| | 19 | Mobile icon | person | icona della stazione mobile su radiosondy.info e aprs.fi: persona `/[`, auto `/>` oppure `/(`, usata da altri ricevitori di radiosonde |
-| | 20 | Mobile update | 60 s | intervallo di invio della posizione della stazione mobile: 30 s, 60 s, 2, 5, 10 o 15 min. Su aprs.fi al massimo una volta al minuto |
-| | 21 | Fixed update | 30 min | intervallo di invio della posizione della stazione fissa: 10, 30 o 60 min |
-| | 22 | GPS fix wait | 1 min | la posizione viene condivisa solo dopo che il GPS ha mantenuto un fix buono (3D, almeno 5 satelliti, HDOP fino a 3) per questo tempo senza interruzioni: 30 s, 1, 2 o 5 min. I primi fix dopo l'accensione possono essere imprecisi |
-| | 23 | Min distance | off | per la stazione mobile: nessuna nuova posizione finché non si è spostata almeno di questa distanza dall'ultima inviata. Opzioni: off, 200 m, 500 m, 1 km. Un nuovo commento o una nuova icona vengono comunque inviati |
+| | 8 | Near radius | 300 km | distanza massima delle sonde nell'elenco Near: 25, 50, 100, 200, 300, 400 o 500 km. La sonda che segui resta nell'elenco anche quando è più lontana |
+| | 9 | Landed radius | 400 km | distanza massima dei voli nell'elenco Landed, con gli stessi valori di Near radius |
+| | 10 | Hunting apps | off | collegamento con le app di caccia: off, Bluetooth, Bluetooth + Wi-Fi |
+| | 11 | Callsign | — | il tuo nominativo, unico per tutti gli invii. Viene salvato in maiuscolo, per esempio `IT9ABC-9` |
+| | 12 | APRS passcode | set | passcode APRS-IS del tuo nominativo, necessario per radiosondy.info e aprs.fi. È un numero calcolato dal nominativo: puoi ottenerlo con un calcolatore di passcode APRS, ne esistono molti online, o dal tuo servizio APRS. Richiede un nominativo di radioamatore |
+| | 13 | SondeHub upload | awaiting approval | sospeso: SondeHub non ha ancora approvato questo firmware, quindi la voce non si può attivare. Premendola compaiono le indicazioni per contribuire: vedi ["SondeHub: serve aiuto"](#sondehub-serve-aiuto) |
+| | 14 | SondeHub JSON log | on | salva ogni frame ricevuto, nel formato di SondeHub, in `sondehub/<seriale>.json` sulla SD, circa 2 MB per ora di ricezione. Sono i file da inviarmi per l'approvazione: vedi ["SondeHub: serve aiuto"](#sondehub-serve-aiuto) |
+| | 15 | radiosondy.info upload | off | invia a radiosondy.info le sonde ricevute come oggetti APRS, uno per sonda ogni 30 s. L'attivazione chiede conferma |
+| | 16 | aprs.fi upload | off | invia ad aprs.fi la posizione della tua stazione, con l'icona scelta più sotto, tramite la rete APRS-IS principale (server europei). L'attivazione chiede conferma. Invia solo la stazione: le sonde vanno a radiosondy.info |
+| | 17 | aprs.fi comment | on | aggiunge un commento adatto alla situazione: caccia in corso (stazione mobile), ricezione (stazione fissa) o ricerca di sonde. I testi sono in `aprsfi.txt` |
+| | 18 | Only sondes in flight | on | invia solo le sonde viste in volo; se disattivato, invia anche una sonda a terra |
+| | 19 | Send my position | off | servizi che ricevono la posizione della tua stazione: off, all (radiosondy.info e aprs.fi), solo radiosondy, solo aprs.fi. L'opzione SondeHub resta grigia finché SondeHub non approva il firmware. aprs.fi riceve solo questa posizione, quindi il suo invio richiede all o aprs.fi. Con all, la posizione viene scritta anche nei file JSON per SondeHub |
+| | 20 | Station | mobile | mobile compare come auto inseguitrice, fixed come ricevitore. Su radiosondy.info e aprs.fi la stazione fissa usa sempre l'icona della parabola `` /` ``, perché radiosondy.info elenca così i ricevitori. La stazione mobile invia anche velocità, direzione e quota |
+| | 21 | Mobile icon | person | icona della stazione mobile su radiosondy.info e aprs.fi: persona `/[`, auto `/>` oppure `/(`, usata da altri ricevitori di radiosonde |
+| | 22 | Mobile update | 60 s | intervallo di invio della posizione della stazione mobile: 30 s, 60 s, 2, 5, 10 o 15 min. Su aprs.fi al massimo una volta al minuto |
+| | 23 | Fixed update | 30 min | intervallo di invio della posizione della stazione fissa: 10, 30 o 60 min |
+| | 24 | GPS fix wait | 1 min | la posizione viene condivisa solo dopo che il GPS ha mantenuto un fix buono (3D, almeno 5 satelliti, HDOP fino a 3) per questo tempo senza interruzioni: 30 s, 1, 2 o 5 min. I primi fix dopo l'accensione possono essere imprecisi |
+| | 25 | Min distance | off | per la stazione mobile: nessuna nuova posizione finché non si è spostata almeno di questa distanza dall'ultima inviata. Opzioni: off, 200 m, 500 m, 1 km. Un nuovo commento o una nuova icona vengono comunque inviati |
 | Display | 1 | Screen brightness | 100% | luminosità dello schermo: 100%, 75%, 50%, 25%, 12% per la notte |
 | | 2 | Screen timeout | 5 min | tempo senza uso dei comandi dopo il quale lo schermo si spegne o si attenua: sempre acceso, 1, 5 o 10 min |
 | | 3 | Screen dimming | screen off | comportamento allo scadere del tempo: screen off spegne lo schermo; light, medium e strong lo lasciano acceso ma attenuato, strong il più scuro |
@@ -488,7 +491,7 @@ Le frequenze sono salvate nel file `presets.txt` sulla SD. Al primo avvio il T-D
 Puoi modificare `presets.txt` liberamente: il T-Deck non lo riscrive mai da solo. Lo cambia soltanto quando sei tu a chiederlo, in tre casi:
 - salvi un nuovo preset con il tasto `a`;
 - aggiungi i siti europei con "+ add the European launch sites";
-- elimini un preset con il cestino nell'interfaccia web.
+- elimini un preset con il tasto `$` o con il cestino nell'interfaccia web.
 
 Le tue modifiche quindi restano. Se un sito cambia frequenza, basta correggere la sua riga.
 
@@ -507,7 +510,7 @@ Ogni riga del file è un preset:
 - Ogni riga contiene la frequenza in MHz, il tipo (`AUTO`, `RS41`, `DFM`, `M10`, `M20` o `iMet54`) e un nome facoltativo. `[Nome]` apre un gruppo, per esempio un paese o una regione; `#` inizia un commento. Sono ammessi fino a 200 preset, compresi quelli che aggiungi tu.
 - Frequency preset (Settings > Radio), o il tasto `j` da qualsiasi pagina, apre l'elenco. Scrivendo parte di un nome, di un paese o una frequenza (`trapani`, `germany`, `404.5`) restano solo le righe corrispondenti. Il trackball a sinistra e a destra salta da un paese all'altro. Seleziona un preset con Invio, con il trackball o con un tocco, e il T-Deck si sintonizza.
 - Il preset scelto resta attivo, anche dopo il riavvio, finché non selezioni auto, la prima riga dell'elenco. In quel caso non c'è alcun preset attivo e il ricevitore individua da solo il tipo di sonda.
-- Il tasto `p` passa al preset successivo dello stesso paese. Il tasto `a` salva frequenza e tipo attuali sotto `[Saved]` con il nome inserito; un nome già usato diventa "nome 2", "nome 3" e così via, e il preset in uso non viene mai modificato. Per eliminare un preset usa il cestino nella pagina Radio dell'interfaccia web, oppure cancella la sua riga dal file.
+- Il tasto `p` passa al preset successivo dello stesso paese. Il tasto `a` salva frequenza e tipo attuali sotto `[Saved]` con il nome inserito; un nome già usato diventa "nome 2", "nome 3" e così via, e il preset in uso non viene mai modificato. Per eliminare un preset selezionalo nell'elenco e premi `$`: il T-Deck chiede conferma. In alternativa usa il cestino nella pagina Radio dell'interfaccia web, oppure cancella la sua riga dal file.
 - L'ultima riga dell'elenco, "+ add the European launch sites", aggiunge i siti a un file esistente senza duplicati: un sito di cui hai corretto la frequenza non viene aggiunto di nuovo.
 - Puoi modificare il file anche dal PC: estrai la SD, modifica il file e reinserisci la scheda.
 

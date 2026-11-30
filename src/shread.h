@@ -103,3 +103,12 @@ struct ShFollowWatch {
 };
 bool sh_follow_stale(ShFollowWatch *w, const char *serial, const ShSonde *s, bool listKnown, uint32_t nowMs,
                      uint32_t nowUnix);
+
+// Near list radius (settable): the distance asked to SondeHub around (lat, lon). When the followed sonde was
+// last seen farther than radiusM, the request is widened to reach it, with SH_NEAR_MARGIN_M for its drift until
+// the next request, so that a followed sonde is never lost.
+#define SH_NEAR_MARGIN_M 50000
+long sh_near_query_m(double lat, double lon, long radiusM, bool haveFollow, double fLat, double fLon);
+// Keeps the entries within radiusM of (lat, lon), and the one with serial `follow` wherever it is. In place,
+// order kept; returns the new count.
+int sh_near_filter(ShSonde *s, int n, double lat, double lon, long radiusM, const char *follow);

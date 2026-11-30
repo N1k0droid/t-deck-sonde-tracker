@@ -67,7 +67,7 @@
 #define FW_VERSION "0.95"
 // Build number of the beta: a new one for every firmware handed out, never two files with the same name
 // (user's rule, 24/11/2026). 0 = none (from 1.0.0). Shown everywhere as FW_NAME, e.g. "0.93-beta2".
-#define FW_BETA 4
+#define FW_BETA 5
 #define FW_STR2(x) #x
 #define FW_STR(x) FW_STR2(x)
 #if FW_BETA > 0
@@ -306,6 +306,8 @@ struct Settings {
     uint8_t fixWait = 1;      // station position only after a good GPS fix lasting FIX_WAIT_S seconds
     uint8_t minMove = 0;      // mobile: no position until moved MIN_MOVE_M metres (0 = off)
     uint8_t launchH = 1;      // next launches looked for within LAUNCH_H_S (24 h by default)
+    uint8_t nearR = 4;        // Near list radius: RADIUS_KM (300 km by default)
+    uint8_t landR = 5;        // Landed list radius: RADIUS_KM (400 km by default)
     bool shLog = true;        // SondeHub JSON of every frame on the SD card (/sondehub), for SondeHub's review
     uint8_t mobIcon = 0;      // APRS icon of the mobile station: APRS_MOBILE_SYM (person by default)
     bool dbgServer = false;   // HTTP debug pages at /debug (remote screen, keys, logs)
@@ -454,6 +456,10 @@ static const uint16_t FIX_WAIT_S[FIX_WAIT_N] = {30, 60, 120, 300};
 #define LAUNCH_H_N 5
 static const uint32_t LAUNCH_H_S[LAUNCH_H_N] = {12 * 3600, 24 * 3600, 3 * 86400, 5 * 86400, 7 * 86400};
 static const char *const LAUNCH_H_NAME[LAUNCH_H_N] = {"12 h", "24 h", "3 days", "5 days", "7 days"};
+// Radius of the Near and Landed lists (SondeHub /sondes?distance=): fixed steps, chosen in the settings.
+#define RADIUS_N 7
+static const uint16_t RADIUS_KM[RADIUS_N] = {25, 50, 100, 200, 300, 400, 500};
+static const char *const RADIUS_NAME[RADIUS_N] = {"25 km", "50 km", "100 km", "200 km", "300 km", "400 km", "500 km"};
 static const char *const FIX_WAIT_NAME[FIX_WAIT_N] = {"30 s", "1 min", "2 min", "5 min"};
 static const char *const BRIGHT_NAME[5] = {"100%", "75%", "50%", "25%", "12%"};
 static const char *const TB_NAME[3] = {"fast", "medium", "slow"};
@@ -595,6 +601,8 @@ static void loadSettings()
     cfg.fixWait = prefs.getUChar("fixw", 1) % FIX_WAIT_N;
     cfg.minMove = prefs.getUChar("minmv", 0) % MIN_MOVE_N;
     cfg.launchH = prefs.getUChar("lnch", 1) % LAUNCH_H_N;
+    cfg.nearR = prefs.getUChar("nearr", 4) % RADIUS_N;
+    cfg.landR = prefs.getUChar("landr", 5) % RADIUS_N;
     cfg.shLog = prefs.getBool("shlog", true);
     prefs.end(); // every read above this line: after end() the getters return the defaults
     if (cfg.autoLock > 3) cfg.autoLock = 0;
@@ -659,6 +667,8 @@ static void saveSettings()
     SAVE(putUChar, "fixw", fixWait);
     SAVE(putUChar, "minmv", minMove);
     SAVE(putUChar, "lnch", launchH);
+    SAVE(putUChar, "nearr", nearR);
+    SAVE(putUChar, "landr", landR);
     SAVE(putBool, "shlog", shLog);
     SAVE_STR("ssid", ssid);
     SAVE_STR("wpass", pass);
@@ -2279,7 +2289,7 @@ static void savePresetNow()
     setMsgf("preset \"%.24s\" saved", q.name);
 }
 
-// Alt+D in the preset list.
+// $ in the preset list (Alt+D never reaches the firmware: the keyboard sends it as a plain d).
 static void deletePresetAsk(int i)
 {
     if (i < 0 || i >= nPlist) return;
@@ -2403,7 +2413,7 @@ static void savedPick(int row)
     setMsgf("Wi-Fi: %.24s", cfg.ssid);
 }
 
-// Alt+D on a saved network.
+// $ on a saved network.
 static void savedDeleteAsk(int row)
 {
     int i = row - 1;
@@ -2796,27 +2806,27 @@ static void drawUiBody();
 
 // Settings are four tabs of rows: in a tab of up to ten rows digits 1-9 and 0 reach them directly (a longer
 // tab has no digits, half the rows would lack one); the trackball and the touch screen reach every row.
-// Items keep their numbers (0-47) across the tabs.
-// Rows 44-46 exist only in the build with the prediction server; 47 is in both.
-#define SET_ROWS 48
+// Items keep their numbers (0-49) across the tabs.
+// Rows 44-46 exist only in the build with the prediction server; 47-49 are in both.
+#define SET_ROWS 50
 #if PRED_SERVER
-#define SET_TAB_MAX 26
+#define SET_TAB_MAX 28
 #else
-#define SET_TAB_MAX 23
+#define SET_TAB_MAX 25
 #endif
 #define SET_TABS 4
 #define SET_VISIBLE 9
 #define SET_Y0 46
 #define SET_ROW_H 16
 static const char *const SET_TAB_NAME[SET_TABS] = {"Radio", "Network", "Display", "System"};
-static const uint8_t SET_TAB_N[SET_TABS] = {5, 23 + 3 * PRED_SERVER, 8, 9};
+static const uint8_t SET_TAB_N[SET_TABS] = {5, 25 + 3 * PRED_SERVER, 8, 9};
 static const uint8_t SET_TAB_ITEMS[SET_TABS][SET_TAB_MAX] = {
     {18, 19, 43, 17, 1},       // sonde type, preset, bandwidth, full frames, raw log
-    {25, 32, 2, 3, 11, 47, 40, 9, 4, 28, 5, 41, 27, 35, 36,
+    {25, 32, 2, 3, 11, 47, 40, 48, 49, 9, 4, 28, 5, 41, 27, 35, 36,
 #if PRED_SERVER
      44, 45, 46, // prediction server, its URL and token
 #endif
-     6, 7, 26, 31, 29, 30, 37, 38}, // Wi-Fi, internet, apps, callsign, passcode, uploads, station
+     6, 7, 26, 31, 29, 30, 37, 38}, // Wi-Fi, internet, launches, radii, apps, callsign, passcode, uploads, station
     {13, 16, 23, 15, 14, 10, 33, 34}, // brightness, timeout, dimming, theme, keyboard light, touch, auto lock, trackball
     {21, 22, 0, 12, 24, 42, 8, 39, 20}}; // volume, frame volume, frame sound, time zone, DST, web, debug, password, about
 
@@ -3016,7 +3026,7 @@ static const char *const SET_NAME[SET_ROWS] = {"Frame sound",    "Raw frame log"
 #else
                                                , "", "", ""
 #endif
-                                               , "Wi-Fi power save"
+                                               , "Wi-Fi power save", "Near radius", "Landed radius"
 };
 
 // Value of every settings row, through val(item, colour, text): drawn by drawSettings, sent by /api/settings.
@@ -3060,6 +3070,8 @@ static void settingsValues(const std::function<void(int, uint16_t, const char *)
     val(31, cfg.shMobile ? UI_DIM : UI_LABEL, APRS_MOBILE_NAME[cfg.mobIcon]);
     val(35, cfg.aprsFi ? UI_ACCENT : UI_DIM, cfg.aprsFi ? "on" : "off");
     val(40, UI_DIM, LAUNCH_H_NAME[cfg.launchH]);
+    val(48, UI_DIM, RADIUS_NAME[cfg.nearR]);
+    val(49, UI_DIM, RADIUS_NAME[cfg.landR]);
     val(47, cfg.wifiPs ? UI_ACCENT : UI_DIM, cfg.wifiPs ? "on" : "off");
     {
         static const char *const MM[MIN_MOVE_N] = {"off", "200 m", "500 m", "1 km"};
@@ -3266,7 +3278,7 @@ static void drawSettings()
             gfx.setTextColor(UI_LABEL, UI_PANEL);
             gfx.drawString(sdOk ? "no saved networks yet" : "no SD card", 10, POP_Y0 + POP_ROW_H, 2);
         }
-        return bottomLine(savedFocus ? "Enter: use   Alt+D: delete   Back: close" : "Enter: save   Back: close",
+        return bottomLine(savedFocus ? "Enter: use   $: delete   Back: close" : "Enter: save   Back: close",
                           UI_LABEL);
     }
     if (tzOpen) {
@@ -3327,7 +3339,7 @@ static void drawSettings()
         }
         char t[48];
         if (presetQuery[0]) snprintf(t, sizeof(t), "search: %s_   %d found", presetQuery, nPresetRows - 1);
-        else snprintf(t, sizeof(t), "type: search  < > country  Alt+D delete");
+        else snprintf(t, sizeof(t), "type: search  < > country  $: delete");
         return bottomLine(t, presetQuery[0] ? UI_ACCENT : UI_LABEL);
     }
     bottomLine(SET_TAB_N[setTab] <= 10 ? "0-9/click change   space: tab" : "click change   space: tab", UI_LABEL);
@@ -4040,6 +4052,8 @@ static void settingsAction(int item)
         launchGen++; // the open tab follows at once
         return;
     }
+    if (item == 48) return cycleNamed(cfg.nearR, RADIUS_N, RADIUS_NAME, "Near: sondes within %s");
+    if (item == 49) return cycleNamed(cfg.landR, RADIUS_N, RADIUS_NAME, "Landed: sondes within %s");
     if (item == 41) {
         cfg.shLog = !cfg.shLog;
         setMsg(cfg.shLog ? "SondeHub JSON kept in sondehub/ (SD)" : "SondeHub JSON log off");
@@ -4426,7 +4440,7 @@ static void handleKey(char k)
     if (savedOpen) {
         if (k == '\r' || k == '\n') savedPick(savedFocus);
         else if (k == 0x08 || k == 0x1B) savedOpen = false;
-        else if (k == '5' || k == 0x04) savedDeleteAsk(savedFocus); // Alt+D
+        else if (k == '$' || k == 0x04) savedDeleteAsk(savedFocus); // $ (or Ctrl-D): delete
         return;
     }
     if (presetOpen) {
@@ -4439,7 +4453,7 @@ static void handleKey(char k)
             presetFilter();
         } else if (k == 0x1B) {
             goBack();
-        } else if (!ql && (k == '5' || k == 0x04)) { // Alt+D: delete (with an empty search, where 5 means nothing)
+        } else if (k == '$' || k == 0x04) { // $ (or Ctrl-D): delete the row in focus; $ is never a search character
             deletePresetAsk(presetRows[presetFocus]);
         } else if (k >= 0x20 && k < 0x7F && ql + 1 < sizeof(presetQuery) && (ql || k != ' ')) {
             presetQuery[ql] = k;
@@ -5151,14 +5165,14 @@ static void statusText(Print &o)
              fixGoodSince ? (unsigned long)((millis() - fixGoodSince) / 1000) : 0UL, fixStable());
     o.printf("STATUS sondehub follow=%s sondes=%d sondes_age=%lus pred=%d pred_land=%.5f,%.5f http=%d req=%lu fail=%lu "
              "track_net=%d radio_sh_m=%.0f fast=%d stale=%d n_sondes=%lu n_pred=%lu n_landed=%lu n_summary=%lu n_sites=%lu "
-             "n_tawhiri=%lu launch_h=%lu launches=%d json_log=%d json_lines=%lu\n",
+             "n_tawhiri=%lu launch_h=%lu launches=%d json_log=%d json_lines=%lu near_km=%u landed_km=%u\n",
              followId(), netr->nSondes, netr->sondesMs ? (unsigned long)((millis() - netr->sondesMs) / 1000) : 0UL, shPredOk(),
              netr->pred.landLat, netr->pred.landLon, netr->lastHttp, (unsigned long)netr->requests, (unsigned long)netr->failures,
              track.fromNet, shDiffM, sondesFast, followStale, (unsigned long)netr->perKind[NET_Q_SONDES],
              (unsigned long)netr->perKind[NET_Q_PRED], (unsigned long)netr->perKind[NET_Q_LANDED],
              (unsigned long)netr->perKind[NET_Q_SUMMARY], (unsigned long)netr->perKind[NET_Q_SITES],
              (unsigned long)netr->perKind[NET_Q_TAWHIRI], (unsigned long)(LAUNCH_H_S[cfg.launchH] / 3600), netr->nLaunch,
-             cfg.shLog, (unsigned long)shLogLines);
+             cfg.shLog, (unsigned long)shLogLines, RADIUS_KM[cfg.nearR], RADIUS_KM[cfg.landR]);
     InputStats is;
     input_stats(&is);
     o.printf("STATUS input touch_addr=0x%02x probes=%lu probe_ms=%lu touch=%d steps=%lu/%lu/%lu/%lu clicks=%lu taps=%lu longs=%lu last=%d,%d "
@@ -5580,9 +5594,21 @@ static void netAppPoll()
     r.launches = (onPage && shTab == 2) || webLaunch;
     r.launchGen = launchGen;
     r.launchHorizonS = LAUNCH_H_S[cfg.launchH];
+    r.nearRadiusM = RADIUS_KM[cfg.nearR] * 1000L;
+    r.landedRadiusM = RADIUS_KM[cfg.landR] * 1000L;
     // The followed sonde standing still on SondeHub (landed, or nobody hears it): no fast list, no predictions.
     static ShFollowWatch fw = {};
     const ShSonde *fs = r.follow[0] ? netFind(r.follow) : nullptr;
+    // Last known position of the followed sonde (SondeHub list, or the radio): the Near request reaches it.
+    if (fs) {
+        r.haveFollowPos = true;
+        r.followLat = fs->lat;
+        r.followLon = fs->lon;
+    } else if (r.follow[0] && track.have && !track.manual && !strcmp(track.id, r.follow)) {
+        r.haveFollowPos = true;
+        r.followLat = track.lat;
+        r.followLon = track.lon;
+    }
     r.followStale = followStale = r.follow[0] && sh_follow_stale(&fw, r.follow, fs, netr->sondesMs != 0, millis(), nowUnix());
     // Near list on screen, or following a sonde the radio does not hear now (its position comes from SondeHub).
     r.sondesFast = (onPage && shTab == 0) || webWants(webNearMs) ||

@@ -17,11 +17,9 @@
 #define SONDES_EVERY_MS (5UL * 60 * 1000)
 #define SONDES_FAST_MS 60000 // SondeHub asks not to poll the API: once a minute at most
 #define PRED_EVERY_MS (3UL * 60 * 1000)
-#define SONDES_RADIUS_M 300000
 #define SONDES_LAST_S 10800 // 3 hours: landed sondes stay listed for a while
 #define BODY_MAX (512 * 1024)
 #define LANDED_EVERY_MS 120000
-#define LANDED_RADIUS_M 400000
 #define SUMMARY_EVERY_MS 120000
 #define SITES_EVERY_MS (24UL * 3600 * 1000)
 #define SITES_RETRY_MS (10UL * 60 * 1000) // no site list yet (failed request): try again sooner
@@ -156,10 +154,18 @@ static void task(void *)
         if (!r.enabled || WiFi.status() != WL_CONNECTED || time(nullptr) < 1700000000) continue;
         uint32_t now = millis();
 
-        if (r.haveCentre && (!lastSondes || now - lastSondes > (r.sondesFast ? SONDES_FAST_MS : SONDES_EVERY_MS))) {
+        static long nearRadius = 0; // a new radius setting is asked at once
+        if (r.haveCentre && (!lastSondes || r.nearRadiusM != nearRadius ||
+                             now - lastSondes > (r.sondesFast ? SONDES_FAST_MS : SONDES_EVERY_MS))) {
             lastSondes = now;
+            nearRadius = r.nearRadiusM;
             static ShSonde tmp[NET_MAX_SONDES];
-            int code, n = fetchSondes(body, r.lat, r.lon, SONDES_RADIUS_M, SONDES_LAST_S, tmp, NET_MAX_SONDES, &code);
+            // The radius set for the Near list, widened to reach the followed sonde; the list then keeps only
+            // the sondes within the radius, and the followed one. Distances from the rounded point SondeHub uses.
+            double qLat = round(r.lat * 10) / 10, qLon = round(r.lon * 10) / 10;
+            long qM = sh_near_query_m(qLat, qLon, r.nearRadiusM, r.follow[0] && r.haveFollowPos, r.followLat, r.followLon);
+            int code, n = fetchSondes(body, r.lat, r.lon, qM, SONDES_LAST_S, tmp, NET_MAX_SONDES, &code);
+            if (n > 0) n = sh_near_filter(tmp, n, qLat, qLon, r.nearRadiusM, r.follow);
             publishBegin(code, NET_Q_SONDES);
             if (n >= 0) {
                 memcpy(resp->sondes, tmp, sizeof(ShSonde) * n);
@@ -197,12 +203,15 @@ static void task(void *)
 
         // Landed / seen sondes over a longer period (asked only while that list is on screen).
         static uint32_t lastLanded = 0, landedPeriod = 0;
+        static long landedRadius = 0;
         if (r.landedLast && r.haveCentre &&
-            (r.landedLast != landedPeriod || !lastLanded || now - lastLanded > LANDED_EVERY_MS)) {
+            (r.landedLast != landedPeriod || r.landedRadiusM != landedRadius || !lastLanded ||
+             now - lastLanded > LANDED_EVERY_MS)) {
             lastLanded = now;
             landedPeriod = r.landedLast;
+            landedRadius = r.landedRadiusM;
             static ShSonde tmp[NET_MAX_LANDED];
-            int code, n = fetchSondes(body, r.lat, r.lon, LANDED_RADIUS_M, r.landedLast, tmp, NET_MAX_LANDED, &code);
+            int code, n = fetchSondes(body, r.lat, r.lon, r.landedRadiusM, r.landedLast, tmp, NET_MAX_LANDED, &code);
             publishBegin(code, NET_Q_LANDED);
             if (n >= 0) {
                 memcpy(resp->landed, tmp, sizeof(ShSonde) * n);

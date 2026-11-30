@@ -30,6 +30,10 @@ struct NetRequest {
                           // does not hear the sonde being followed)
     bool followStale;     // the followed sonde does not move on SondeHub (landed, or nobody hears it): no
                           // more predictions for it
+    long nearRadiusM;     // Near list radius (setting "Near radius")
+    long landedRadiusM;   // Landed list radius (setting "Landed radius")
+    bool haveFollowPos;   // last known position of the followed sonde: the Near request is widened to reach it
+    double followLat, followLon;
 };
 
 enum { NET_Q_SONDES, NET_Q_PRED, NET_Q_LANDED, NET_Q_SUMMARY, NET_Q_SITES, NET_Q_TAWHIRI, NET_Q_N };

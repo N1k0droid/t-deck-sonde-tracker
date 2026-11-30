@@ -316,3 +316,24 @@ bool sh_parse_prediction(const char *body, size_t len, const char *serial, ShPre
     }
     return false;
 }
+
+long sh_near_query_m(double lat, double lon, long radiusM, bool haveFollow, double fLat, double fLon)
+{
+    if (!haveFollow) return radiusM;
+    double need = geo_distance_m(lat, lon, fLat, fLon) + SH_NEAR_MARGIN_M;
+    return need > radiusM ? (long)need : radiusM;
+}
+
+int sh_near_filter(ShSonde *s, int n, double lat, double lon, long radiusM, const char *follow)
+{
+    int k = 0;
+    for (int i = 0; i < n; i++) {
+        bool keep = (follow && follow[0] && !strcmp(s[i].serial, follow)) ||
+                    geo_distance_m(lat, lon, s[i].lat, s[i].lon) <= radiusM;
+        if (keep) {
+            if (k != i) s[k] = s[i];
+            k++;
+        }
+    }
+    return k;
+}

@@ -108,7 +108,7 @@ If you try the firmware, you can share results, report problems or suggest impro
 > The standard T-Deck, without "Plus", has no built-in GPS. The firmware also runs on this model, but your position is not available.
 
 ## Installation
-Download the firmware from the [Releases](https://github.com/N1k0droid/t-deck-sonde-tracker/releases) page. Beta images are named `t-deck-sonde-tracker-v-<version>-beta<n>.bin`, for example `t-deck-sonde-tracker-v-0.95-beta4.bin`. The 0.x versions are betas; from 1.0.0 on the name becomes `t-deck-sonde-tracker-v-<version>.bin`.
+Download the firmware from the [Releases](https://github.com/N1k0droid/t-deck-sonde-tracker/releases) page. Beta images are named `t-deck-sonde-tracker-v-<version>-beta<n>.bin`, for example `t-deck-sonde-tracker-v-0.95-beta5.bin`. The 0.x versions are betas; from 1.0.0 on the name becomes `t-deck-sonde-tracker-v-<version>.bin`.
 
 The file is a complete flash image, with bootloader, partition table and application. For installation over USB, write it at offset `0x0`.
 
@@ -136,7 +136,7 @@ This method writes the complete image and replaces Launcher, if present.
 ### Method 3: from the command line (esptool)
 ```bash
 pip install esptool
-esptool --chip esp32s3 write-flash 0x0 t-deck-sonde-tracker-v-0.95-beta4.bin
+esptool --chip esp32s3 write-flash 0x0 t-deck-sonde-tracker-v-0.95-beta5.bin
 ```
 Replace the example name with the name of the file you downloaded. Older versions of esptool use `esptool.py` and `write_flash` instead of `esptool` and `write-flash`.
 
@@ -173,7 +173,7 @@ The T-Deck is controlled with the keyboard, the trackball and the touch screen. 
 - At the bottom of every page there are ◀ Back on the left and ⌂ Home on the right. On the keyboard, Back is Backspace or Esc, Home is the `h` key.
 - The `v` key quickly switches between the three hunting pages, Hunt, Map and Signal. The `m` key opens the map.
 - The trackball moves the selection in lists and the view on the map, where a click changes the centre like the `c` key. In Hunt, Signal and Info, up and down change the frequency by ±1 kHz. Held down for 3 seconds, it locks or unlocks the screen.
-- Presets and saved networks are deleted from the web interface, with the bin next to each item.
+- In the preset and saved-network lists, the `$` key deletes the selected item, after a confirmation. You can also do it from the web interface, with the bin next to each item.
 - In Yes/No questions, `y` answers yes, `n` or Back answers no. Enter confirms the highlighted button, which is No at first.
 - A tap on the frequency at the top left starts entering a new frequency, like the `f` key. This does not apply on the Map page.
 - While entering text, Esc, Backspace on an empty field or a tap on the screen cancels.
@@ -190,6 +190,7 @@ The T-Deck is controlled with the keyboard, the trackball and the touch screen. 
 | `p` | next preset of the same country |
 | `a` | save the current frequency and sonde type as a new preset: enter the name and confirm with `y` |
 | `j` | search the presets: enter a name, for example `trapani`, and press Enter |
+| `$` | in the preset and saved-network lists: deletes the selected item, after a confirmation |
 | `y` | sonde type: auto / RS41 / DFM / M10/M20 / iMet54. In questions it means yes |
 | `x` | start the scan; pressed again, it stops it |
 | `n` | the compass points to the sonde or to the predicted landing point |
@@ -253,8 +254,8 @@ It shows the state of the GPS receiver: 2D or 3D fix or search in progress, sate
 <img src="docs/img/nearby.png" width="320" align="right">
 
 The page has four tabs, selected with a tap or with keys 1–4:
-- Near: sondes in flight in the last 3 hours within 300 km. Descending ones are orange, the followed one is green. A tap on a sonde makes it the target and tunes the radio to its frequency; a tap on the sonde already followed stops following it.
-- Landed: flights landed within 400 km in the last 3 hours, 12 hours, 24 hours or 7 days, with the landing point. From the details of a flight you can make that point your target.
+- Near: sondes in flight in the last 3 hours within 300 km; the distance is set in Near radius (Settings > Network). The sonde you follow stays in the list even when it is farther away. Descending ones are orange, the followed one is green. A tap on a sonde makes it the target and tunes the radio to its frequency; a tap on the sonde already followed stops following it.
+- Landed: flights landed within 400 km, a distance you can change in Landed radius (Settings > Network), in the last 3 hours, 12 hours, 24 hours or 7 days, with the landing point. From the details of a flight you can make that point your target.
 - Launches: scheduled launches from nearby stations, with the predicted landing. The time span depends on Launch predictions (Settings > Network), 24 hours by default; the launches are computed when the tab is opened.
 - Search: look up a sonde by serial number, for example `X1422184`.
 <br clear="right">
@@ -295,28 +296,30 @@ In the value column, "set" marks a row not set yet, "change" a row already set.
 | | 4 | Full frames | on | receives whole 320/518-byte frames (see ["Full frames and ozone sensor"](#full-frames-and-ozone-sensor)). When off, it receives 255 bytes and uses error correction |
 | | 5 | Raw frame log | on | saves the raw received data to the SD card |
 | Network | 1 | Scan networks | — | searches for nearby Wi-Fi networks, only when pressed. The chosen network replaces the configured network name; if it is protected, a box asks for the password |
-| | 2 | Saved networks | — | the first row, "+ save this network", saves the name and password of the configured network, after a confirmation. The saved networks are listed below: the one you choose replaces the network name and password, also after a restart. The networks are stored in `wifi.txt`; to delete one, use the bin in the web interface |
+| | 2 | Saved networks | — | the first row, "+ save this network", saves the name and password of the configured network, after a confirmation. The saved networks are listed below: the one you choose replaces the network name and password, also after a restart. The networks are stored in `wifi.txt`; to delete one, select it and press `$`, or use the bin in the web interface |
 | | 3 | Wi-Fi name | — | Wi-Fi network name, for example the smartphone hotspot |
 | | 4 | Wi-Fi password | set | network password, stored on the device without encryption |
 | | 5 | Internet via Wi-Fi | off | uses the internet through the configured Wi-Fi network. It shows "online" only while a server really answers and "no internet" when none does; after 3 minutes in that state the T-Deck reconnects by itself |
 | | 6 | Wi-Fi power save | off | pauses the Wi-Fi between one router beacon and the next. It lowers consumption, but with some routers the link stops working |
 | | 7 | Launch predictions | 24 h | time span in which the Launches tab looks for launches: 12 h, 24 h, 3, 5 or 7 days |
-| | 8 | Hunting apps | off | link with the hunting apps: off, Bluetooth, Bluetooth + Wi-Fi |
-| | 9 | Callsign | — | your callsign, one for all uploads. It is saved in capitals, for example `IT9ABC-9` |
-| | 10 | APRS passcode | set | APRS-IS passcode of your callsign, needed for radiosondy.info and aprs.fi. It is a number computed from the callsign: you can get it from an APRS passcode calculator, there are many online, or from your APRS service. It requires an amateur radio callsign |
-| | 11 | SondeHub upload | awaiting approval | suspended: SondeHub has not approved this firmware yet, so the row cannot be turned on. Pressing it shows how to help: see ["SondeHub: help wanted"](#sondehub-help-wanted) |
-| | 12 | SondeHub JSON log | on | saves every received frame, in the SondeHub format, in `sondehub/<serial>.json` on the SD card, about 2 MB per hour of reception. These are the files to send me for the approval: see ["SondeHub: help wanted"](#sondehub-help-wanted) |
-| | 13 | radiosondy.info upload | off | sends the received sondes to radiosondy.info as APRS objects, one per sonde every 30 s. Turning it on asks for confirmation |
-| | 14 | aprs.fi upload | off | sends your station position to aprs.fi, with the icon chosen further down, through the main APRS-IS network (European servers). Turning it on asks for confirmation. It sends only the station: the sondes go to radiosondy.info |
-| | 15 | aprs.fi comment | on | adds a comment that fits the situation: hunt in progress (mobile station), reception (fixed station) or looking for sondes. The texts are in `aprsfi.txt` |
-| | 16 | Only sondes in flight | on | sends only sondes seen in flight; when off, it also sends a sonde on the ground |
-| | 17 | Send my position | off | services that receive your station position: off, all (radiosondy.info and aprs.fi), only radiosondy, only aprs.fi. The SondeHub option stays grey until SondeHub approves the firmware. aprs.fi receives only this position, so its upload needs all or aprs.fi. With all, the position is also written to the SondeHub JSON files |
-| | 18 | Station | mobile | mobile is shown as a chase car, fixed as a receiver. On radiosondy.info and aprs.fi a fixed station always uses the dish icon `` /` ``, because that is how radiosondy.info lists receivers. A mobile station also sends speed, course and altitude |
-| | 19 | Mobile icon | person | icon of the mobile station on radiosondy.info and aprs.fi: person `/[`, car `/>` or `/(`, used by other radiosonde receivers |
-| | 20 | Mobile update | 60 s | interval for sending the mobile station position: 30 s, 60 s, 2, 5, 10 or 15 min. On aprs.fi at most once a minute |
-| | 21 | Fixed update | 30 min | interval for sending the fixed station position: 10, 30 or 60 min |
-| | 22 | GPS fix wait | 1 min | the position is shared only after the GPS has held a good fix (3D, at least 5 satellites, HDOP up to 3) for this long without a break: 30 s, 1, 2 or 5 min. The first fixes after switching on can be inaccurate |
-| | 23 | Min distance | off | for a mobile station: no new position until it has moved at least this far from the last one sent. Options: off, 200 m, 500 m, 1 km. A new comment or a new icon is still sent |
+| | 8 | Near radius | 300 km | maximum distance of the sondes in the Near list: 25, 50, 100, 200, 300, 400 or 500 km. The sonde you follow stays in the list even when it is farther away |
+| | 9 | Landed radius | 400 km | maximum distance of the flights in the Landed list, with the same values as Near radius |
+| | 10 | Hunting apps | off | link with the hunting apps: off, Bluetooth, Bluetooth + Wi-Fi |
+| | 11 | Callsign | — | your callsign, one for all uploads. It is saved in capitals, for example `IT9ABC-9` |
+| | 12 | APRS passcode | set | APRS-IS passcode of your callsign, needed for radiosondy.info and aprs.fi. It is a number computed from the callsign: you can get it from an APRS passcode calculator, there are many online, or from your APRS service. It requires an amateur radio callsign |
+| | 13 | SondeHub upload | awaiting approval | suspended: SondeHub has not approved this firmware yet, so the row cannot be turned on. Pressing it shows how to help: see ["SondeHub: help wanted"](#sondehub-help-wanted) |
+| | 14 | SondeHub JSON log | on | saves every received frame, in the SondeHub format, in `sondehub/<serial>.json` on the SD card, about 2 MB per hour of reception. These are the files to send me for the approval: see ["SondeHub: help wanted"](#sondehub-help-wanted) |
+| | 15 | radiosondy.info upload | off | sends the received sondes to radiosondy.info as APRS objects, one per sonde every 30 s. Turning it on asks for confirmation |
+| | 16 | aprs.fi upload | off | sends your station position to aprs.fi, with the icon chosen further down, through the main APRS-IS network (European servers). Turning it on asks for confirmation. It sends only the station: the sondes go to radiosondy.info |
+| | 17 | aprs.fi comment | on | adds a comment that fits the situation: hunt in progress (mobile station), reception (fixed station) or looking for sondes. The texts are in `aprsfi.txt` |
+| | 18 | Only sondes in flight | on | sends only sondes seen in flight; when off, it also sends a sonde on the ground |
+| | 19 | Send my position | off | services that receive your station position: off, all (radiosondy.info and aprs.fi), only radiosondy, only aprs.fi. The SondeHub option stays grey until SondeHub approves the firmware. aprs.fi receives only this position, so its upload needs all or aprs.fi. With all, the position is also written to the SondeHub JSON files |
+| | 20 | Station | mobile | mobile is shown as a chase car, fixed as a receiver. On radiosondy.info and aprs.fi a fixed station always uses the dish icon `` /` ``, because that is how radiosondy.info lists receivers. A mobile station also sends speed, course and altitude |
+| | 21 | Mobile icon | person | icon of the mobile station on radiosondy.info and aprs.fi: person `/[`, car `/>` or `/(`, used by other radiosonde receivers |
+| | 22 | Mobile update | 60 s | interval for sending the mobile station position: 30 s, 60 s, 2, 5, 10 or 15 min. On aprs.fi at most once a minute |
+| | 23 | Fixed update | 30 min | interval for sending the fixed station position: 10, 30 or 60 min |
+| | 24 | GPS fix wait | 1 min | the position is shared only after the GPS has held a good fix (3D, at least 5 satellites, HDOP up to 3) for this long without a break: 30 s, 1, 2 or 5 min. The first fixes after switching on can be inaccurate |
+| | 25 | Min distance | off | for a mobile station: no new position until it has moved at least this far from the last one sent. Options: off, 200 m, 500 m, 1 km. A new comment or a new icon is still sent |
 | Display | 1 | Screen brightness | 100% | screen brightness: 100%, 75%, 50%, 25%, 12% for the night |
 | | 2 | Screen timeout | 5 min | time without input after which the screen switches off or dims: always on, 1, 5 or 10 min |
 | | 3 | Screen dimming | screen off | what happens at the timeout: screen off switches the screen off; light, medium and strong keep it on but dimmed, strong the darkest |
@@ -488,7 +491,7 @@ The frequencies are stored in the `presets.txt` file on the SD card. At the firs
 You can edit `presets.txt` freely: the T-Deck never rewrites it on its own. It changes it only when you ask, in three cases:
 - you save a new preset with the `a` key;
 - you add the European sites with "+ add the European launch sites";
-- you delete a preset with the bin in the web interface.
+- you delete a preset with the `$` key or with the bin in the web interface.
 
 So your edits are kept. If a site changes frequency, just correct its line.
 
@@ -507,7 +510,7 @@ Each line of the file is a preset:
 - Each line holds the frequency in MHz, the type (`AUTO`, `RS41`, `DFM`, `M10`, `M20` or `iMet54`) and an optional name. `[Name]` starts a group, for example a country or a region; `#` starts a comment. Up to 200 presets are allowed, including the ones you add.
 - Frequency preset (Settings > Radio), or the `j` key from any page, opens the list. Typing part of a name, a country or a frequency (`trapani`, `germany`, `404.5`) leaves only the matching lines. Trackball left and right jumps from one country to the next. Select a preset with Enter, with the trackball or with a tap, and the T-Deck tunes to it.
 - The chosen preset stays active, also after a restart, until you select auto, the first row of the list. Then no preset is active and the receiver finds the sonde type by itself.
-- The `p` key goes to the next preset of the same country. The `a` key saves the current frequency and type under `[Saved]` with the name you enter; a name already in use becomes "name 2", "name 3" and so on, and the preset in use is never changed. To delete a preset use the bin on the Radio page of the web interface, or delete its line from the file.
+- The `p` key goes to the next preset of the same country. The `a` key saves the current frequency and type under `[Saved]` with the name you enter; a name already in use becomes "name 2", "name 3" and so on, and the preset in use is never changed. To delete a preset, select it in the list and press `$`: the T-Deck asks for confirmation. Otherwise use the bin on the Radio page of the web interface, or delete its line from the file.
 - The last row of the list, "+ add the European launch sites", adds the sites to an existing file without duplicates: a site whose frequency you corrected is not added again.
 - You can also edit the file from the PC: take out the SD card, edit the file and put the card back.
 
