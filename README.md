@@ -108,7 +108,7 @@ If you try the firmware, you can share results, report problems or suggest impro
 > The standard T-Deck, without "Plus", has no built-in GPS. The firmware also runs on this model, but your position is not available.
 
 ## Installation
-Download the firmware from the [Releases](https://github.com/N1k0droid/t-deck-sonde-tracker/releases) page. Beta images are named `t-deck-sonde-tracker-v-<version>-beta<n>.bin`, for example `t-deck-sonde-tracker-v-0.95-beta10.bin`. The 0.x versions are betas; from 1.0.0 on the name becomes `t-deck-sonde-tracker-v-<version>.bin`.
+Download the firmware from the [Releases](https://github.com/N1k0droid/t-deck-sonde-tracker/releases) page. Beta images are named `t-deck-sonde-tracker-v-<version>-beta<n>.bin`, for example `t-deck-sonde-tracker-v-0.96-beta2.bin`. The 0.x versions are betas; from 1.0.0 on the name becomes `t-deck-sonde-tracker-v-<version>.bin`.
 
 The file is a complete flash image, with bootloader, partition table and application. For installation over USB, write it at offset `0x0`.
 
@@ -136,7 +136,7 @@ This method writes the complete image and replaces Launcher, if present.
 ### Method 3: from the command line (esptool)
 ```bash
 pip install esptool
-esptool --chip esp32s3 write-flash 0x0 t-deck-sonde-tracker-v-0.95-beta10.bin
+esptool --chip esp32s3 write-flash 0x0 t-deck-sonde-tracker-v-0.96-beta2.bin
 ```
 Replace the example name with the name of the file you downloaded. Older versions of esptool use `esptool.py` and `write_flash` instead of `esptool` and `write-flash`.
 
@@ -238,7 +238,7 @@ While the sonde descends, the bottom line shows the predicted landing point and 
 ### Map
 <img src="docs/img/map.png" width="320" align="right">
 
-The map shows your position in blue, the sonde in red, the flight track, the line joining you and the predicted landing point. The magenta cross is the T-Deck's prediction; the light blue one, with its dashed path, is SondeHub's prediction, available only with internet.
+The map shows your position in blue, the sonde in red, the flight track, the line from you to the sonde (or to the landing point, if you choose it with `n`) and the predicted landing point. The magenta cross is the T-Deck's prediction; the light blue one, with its dashed path, is SondeHub's prediction, available only with internet.
 - Zoom with `i` and `o`, or by tapping `+` and `−`.
 - The `c` key centres the view; the trackball moves it.
 - The QR button at the top left, or the `g` key, shows a QR code: scan it with the smartphone to start navigation to the sonde or to the landing point.
@@ -259,7 +259,7 @@ The page has four tabs, selected with a tap or with keys 1–4:
 - Near: sondes in flight in the last 3 hours within 300 km; the distance is set in Near radius (Settings > Network). The sonde you follow stays in the list even when it is farther away. Descending ones are orange, the followed one is green. A tap on a sonde makes it the target and tunes the radio to its frequency; a tap on the sonde already followed stops following it.
 - Landed: flights landed within 400 km, a distance you can change in Landed radius (Settings > Network), in the last 3 hours, 12 hours, 24 hours or 7 days, with the landing point. From the details of a flight you can make that point your target.
 - Launches: scheduled launches from nearby stations, with the predicted landing. The time span depends on Launch predictions (Settings > Network), 24 hours by default; the launches are computed when the tab is opened.
-- Search: look up a sonde by serial number, for example `X1422184`.
+- Search: look up a sonde by serial number, for example `X1422184`. To type the serial, click or tap the box, or press Enter; Esc cancels.
 <br clear="right">
 
 ### Scan
@@ -302,7 +302,7 @@ In the value column, "set" marks a row not set yet, "change" a row already set.
 | | 3 | Wi-Fi name | — | Wi-Fi network name, for example the smartphone hotspot |
 | | 4 | Wi-Fi password | set | network password, stored on the device without encryption |
 | | 5 | Internet via Wi-Fi | off | uses the internet through the configured Wi-Fi network. It shows "online" only while a server really answers and "no internet" when none does; after 3 minutes in that state the T-Deck reconnects by itself |
-| | 6 | Wi-Fi power save | off | pauses the Wi-Fi between one router beacon and the next. It lowers consumption, but with some routers the link stops working. With Hunting apps on, power save is always on, because Bluetooth needs it |
+| | 6 | Wi-Fi power save | off | pauses the Wi-Fi between one router beacon and the next. It lowers consumption, but with some routers the link stops working. With Hunting apps on, power save is always on, because Bluetooth needs it, and the row shows "on (apps)" |
 | | 7 | Launch predictions | 24 h | time span in which the Launches tab looks for launches: 12 h, 24 h, 3, 5 or 7 days |
 | | 8 | Near radius | 300 km | maximum distance of the sondes in the Near list: 25, 50, 100, 200, 300, 400 or 500 km. The sonde you follow stays in the list even when it is farther away |
 | | 9 | Landed radius | 400 km | maximum distance of the flights in the Landed list, with the same values as Near radius |
@@ -387,7 +387,7 @@ The T-Deck can act as the receiver for the hunting apps you already use, without
 - Bluetooth: the T-Deck shows up as `MySondyGO-XXXX` and uses the MySondy GO 4.1 protocol. It works with MySondyGO, Hunter Tracker (as a MySondy receiver) and TrovaLaSonda: look for it among the app's Bluetooth devices. The frequency can be changed from the app.
 - BT + Wi-Fi: in addition, on the configured Wi-Fi network, the T-Deck behaves like a TTGO rdz receiver, with `http://<ip>/live.json` and TCP port 14570, for the apps that support it.
 
-`BT` appears in the status bar: grey while waiting, blue with an app connected. With the apps on, the Wi-Fi always uses power save, which Bluetooth needs, even if Wi-Fi power save (Settings > Network) is off.
+`BT` appears in the status bar: grey while waiting, blue with an app connected. With the apps on, the Wi-Fi always uses power save, which Bluetooth needs, even if Wi-Fi power save (Settings > Network) is off: the row then shows "on (apps)".
 
 > [!IMPORTANT]
 > The link with the apps sends nothing to the internet, but **the apps may upload data to SondeHub on their own**: check their settings.
@@ -603,7 +603,7 @@ Author: **N1k0droid (IT9KVB)** — https://github.com/N1k0droid
 The code was written with the help of AI-assisted programming tools (coding agents), under my direction, and tested by me on the real device.
 
 Thanks to:
-- [TFT_eSPI](https://github.com/Bodmer/TFT_eSPI), [PNGdec](https://github.com/bitbank2/PNGdec), [NimBLE-Arduino](https://github.com/h2zero/NimBLE-Arduino), [QRCode](https://github.com/ricmoo/QRCode);
+- [TFT_eSPI](https://github.com/Bodmer/TFT_eSPI), [PNGdec](https://github.com/bitbank2/PNGdec), [NimBLE-Arduino](https://github.com/h2zero/NimBLE-Arduino), [QRCode](https://github.com/ricmoo/QRCode), and [Leaflet](https://leafletjs.com) for the map of the web page;
 - the MySondy GO protocol and the [rdz_ttgo_sonde](https://github.com/dl9rdz/rdz_ttgo_sonde) project, for app compatibility;
 - [rs1729/RS](https://github.com/rs1729/RS) for the RS41 format documentation;
 - [SondeHub](https://sondehub.org), [radiosondy.info](https://radiosondy.info) and [aprs.fi](https://aprs.fi) for the data and the maps they share;
@@ -613,3 +613,17 @@ Thanks to:
 License: GNU GPL v3.0 or later (see [LICENSE](LICENSE)). You may use, modify and redistribute the code, keeping the same license and crediting the origin.
 
 Like T-Deck SondeTracker? A ⭐ on the repository and a follow help the project grow.
+
+### Third-party licenses
+The `.bin` file also contains code from other projects, each with its own license, which you can find in its repository:
+
+| Project | License |
+|---|---|
+| [Arduino core for ESP32](https://github.com/espressif/arduino-esp32) | LGPL-2.1 |
+| [ESP-IDF](https://github.com/espressif/esp-idf) (Espressif) | Apache-2.0 |
+| [TFT_eSPI](https://github.com/Bodmer/TFT_eSPI) (Bodmer) | FreeBSD, with MIT and BSD parts from Adafruit |
+| [PNGdec](https://github.com/bitbank2/PNGdec) (BitBank Software) | Apache-2.0 |
+| [NimBLE-Arduino](https://github.com/h2zero/NimBLE-Arduino) (h2zero) | Apache-2.0 |
+| [QRCode](https://github.com/ricmoo/QRCode) (Richard Moore) | MIT |
+
+The web page loads [Leaflet](https://leafletjs.com) (BSD-2-Clause) in the browser; it is not part of the firmware.

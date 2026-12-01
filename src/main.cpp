@@ -64,10 +64,10 @@
 #include <mbedtls/platform.h>
 #include "webui_gz.h" // the web page, gzip-compressed at build time by tools/web_gz.py
 
-#define FW_VERSION "0.95"
+#define FW_VERSION "0.96"
 // Build number of the beta: a new one for every firmware handed out, never two files with the same name
 // (user's rule, 24/11/2026). 0 = none (from 1.0.0). Shown everywhere as FW_NAME, e.g. "0.93-beta2".
-#define FW_BETA 10
+#define FW_BETA 2
 #define FW_STR2(x) #x
 #define FW_STR(x) FW_STR2(x)
 #if FW_BETA > 0
@@ -179,10 +179,34 @@ static void fitText(char *s, uint8_t font, int maxW, bool keepEnd = false)
 // Sends the canvas to the display. Display, radio and SD card share the SPI bus, and the panel was seen
 // ignoring (whole or half) frames sent right after a radio or SD transfer: a NOP command first takes
 // that hit. Every push goes through here (screens, splash, boot steps, scan progress).
+static uint32_t lastPushSum = 0; // fingerprint of the canvas drawUi sent last (0: unknown, send)
+
 static void pushCanvas()
 {
     tft.writecommand(TFT_NOP);
     gfx.pushSprite(0, 0);
+    lastPushSum = 0; // drawUi sets it after its own push
+}
+
+// Fingerprint of the whole canvas (FNV-1a over 32-bit words): about 2 ms, against 36 ms to send it.
+static uint32_t canvasSum()
+{
+    const uint32_t *p = (const uint32_t *)gfx.getPointer();
+    if (!p) return 0;
+    uint32_t h = 2166136261u;
+    for (int i = 0, n = gfx.width() * gfx.height() / 2; i < n; i++) h = (h ^ p[i]) * 16777619u;
+    return h ? h : 1;
+}
+
+// Peripherals (touch, keyboard, radio, GPS) switched off and on: the only cure for a stuck GT911 touch
+// controller after a warm restart (seen in v0.55). Used at boot and by the debug page /i2c?power=1.
+static void powerCyclePeripherals()
+{
+    digitalWrite(BOARD_POWERON, LOW);
+    delay(300);
+    digitalWrite(BOARD_POWERON, HIGH);
+    delay(300); // touch controller and keyboard start again
+    input_note_power_cycle();
 }
 
 // ---- Breadcrumbs and watchdog ----
@@ -801,7 +825,8 @@ static void saveLastPos()
 static void loadLastPos()
 {
     prefs.begin("rs41last", true);
-    if (prefs.isKey("lat")) {
+    // A bench simulator (blocked serial) is never brought back: it is not a sonde to look for.
+    if (prefs.isKey("lat") && (prefs.getBool("man", false) || !sh_serial_blocked(prefs.getString("id", "").c_str()))) {
         track.lat = prefs.getDouble("lat", 0);
         track.lon = prefs.getDouble("lon", 0);
         track.alt = prefs.getDouble("alt", 0);
@@ -1713,11 +1738,13 @@ static void drawSerial(const char *t)
     drawScrolling(t, SB_SER_X, 2, SB_SER_W, 2, startMs, strlen(t) > 8);
 }
 
+static bool searchInBox();
+
 static void drawStatusBar()
 {
     char b[96];
     gfx.fillRect(0, 0, 320, 20, UI_PANEL);
-    if (textEditing && !wifiPassOpen) {
+    if (textEditing && !wifiPassOpen && !searchInBox()) {
         // The label, then the end of what is typed: a long URL, token or password keeps its cursor in view.
         snprintf(b, sizeof(b), "%s> ", EDIT_LABEL[editKind]);
         int lw = gfx.textWidth(b, 2);
@@ -2233,7 +2260,18 @@ static void restorePresetChoice()
     }
 }
 
-// Reads /presets.txt; creates it (instructions + the presets kept until now in flash) when missing.
+// The preset text in memory written to /presets.txt (nothing without a card).
+static void writePresetFile()
+{
+    if (!sdOk) return;
+    File f = SD.open(presetPath, FILE_WRITE);
+    if (f) {
+        f.print(presetText);
+        f.close();
+    }
+}
+
+// Reads /presets.txt; creates it from the template (instructions + European sites) when missing.
 static void loadPresets()
 {
     if (!presetText) presetText = (char *)ps_malloc(PRESET_FILE_MAX);
@@ -2248,13 +2286,7 @@ static void loadPresets()
         }
     } else {
         presets_template(presetText, PRESET_FILE_MAX, nullptr, 0); // the template with the European sites
-        if (sdOk) {
-            File f = SD.open(presetPath, FILE_WRITE);
-            if (f) {
-                f.print(presetText);
-                f.close();
-            }
-        }
+        writePresetFile();
     }
     nPlist = presets_parse(presetText, plist, PRESET_MAX);
     restorePresetChoice();
@@ -2263,13 +2295,7 @@ static void loadPresets()
 // Writes the file and reads the list again; the chosen preset is found again by group and name.
 static void savePresetText()
 {
-    if (sdOk) {
-        File f = SD.open(presetPath, FILE_WRITE);
-        if (f) {
-            f.print(presetText);
-            f.close();
-        }
-    }
+    writePresetFile();
     Preset was = {};
     bool had = curPreset >= 0 && curPreset < nPlist;
     if (had) was = plist[curPreset];
@@ -3140,7 +3166,8 @@ static void settingsValues(const std::function<void(int, uint16_t, const char *)
     val(40, UI_DIM, LAUNCH_H_NAME[cfg.launchH]);
     val(48, UI_DIM, RADIUS_NAME[cfg.nearR]);
     val(49, UI_DIM, RADIUS_NAME[cfg.landR]);
-    val(47, cfg.wifiPs ? UI_ACCENT : UI_DIM, cfg.wifiPs ? "on" : "off");
+    // With the hunting apps on, the modem sleep is forced on (Bluetooth needs it: pushUploaderCfg).
+    val(47, cfg.wifiPs || cfg.apps ? UI_ACCENT : UI_DIM, cfg.wifiPs ? "on" : cfg.apps ? "on (apps)" : "off");
     {
         static const char *const MM[MIN_MOVE_N] = {"off", "200 m", "500 m", "1 km"};
         val(37, UI_DIM, FIX_WAIT_NAME[cfg.fixWait]);
@@ -3816,7 +3843,10 @@ static void drawGps()
 }
 
 // Display push timing and skipped pushes, shown in the status.
-static uint32_t pushCount = 0, pushLastUs = 0, pushMaxUs = 0, pushLastMs = 0, pushHeld = 0;
+static uint32_t pushCount = 0, pushLastUs = 0, pushMaxUs = 0, pushLastMs = 0, pushHeld = 0, pushSame = 0, sumUs = 0;
+// A page identical to the one on the panel is not sent again, but at least this often it is: the panel was
+// seen ignoring a frame (see pushCanvas), and a lost frame must not stay on the screen.
+#define PUSH_REFRESH_MS 2000
 static uint32_t mapChangeMs = 0; // last zoom or centre change on the map
 #define MAP_HOLD_MS 2500         // keep the old map on the panel this long while new tiles load
 
@@ -3845,9 +3875,17 @@ static void drawUi()
         return;
     }
     uint32_t t = micros();
+    uint32_t sum = canvasSum();
+    sumUs = micros() - t;
+    if (sum && sum == lastPushSum && millis() - pushLastMs < PUSH_REFRESH_MS) {
+        pushSame++;
+        return;
+    }
+    t = micros();
     // Display, radio and SD card share the SPI bus. The panel was seen ignoring a frame sent right after
     // a radio or SD transfer: a NOP command first takes that hit.
     pushCanvas();
+    lastPushSum = sum;
     pushLastUs = micros() - t;
     if (pushLastUs > pushMaxUs) pushMaxUs = pushLastUs;
     pushCount++;
@@ -4146,7 +4184,7 @@ static void settingsAction(int item)
     }
     if (item == 47) {
         toggleSetting(cfg.wifiPs, "Wi-Fi power save on: less current, the link may drop",
-                      "Wi-Fi power save off: steadier link");
+                      cfg.apps ? "power save stays on while Hunting apps is on" : "Wi-Fi power save off: steadier link");
         return;
     }
     if (item == 26) {
@@ -5248,8 +5286,9 @@ static void statusText(Print &o)
              is.touchAddr, (unsigned long)is.touchProbes, (unsigned long)is.probeMs, cfg.touch, (unsigned long)is.steps[0], (unsigned long)is.steps[1],
              (unsigned long)is.steps[2], (unsigned long)is.steps[3], (unsigned long)is.clicks, (unsigned long)is.taps,
              (unsigned long)is.longs, is.lastX, is.lastY, is.lastRawX, is.lastRawY, navDepth, is.powerCycled, is.tbStep);
-    o.printf("STATUS lcd pushes=%lu held=%lu last_us=%lu max_us=%lu last_age=%lums\n", (unsigned long)pushCount,
-             (unsigned long)pushHeld, (unsigned long)pushLastUs, (unsigned long)pushMaxUs,
+    o.printf("STATUS lcd pushes=%lu held=%lu same=%lu sum_us=%lu last_us=%lu max_us=%lu last_age=%lums\n",
+             (unsigned long)pushCount, (unsigned long)pushHeld, (unsigned long)pushSame, (unsigned long)sumUs,
+             (unsigned long)pushLastUs, (unsigned long)pushMaxUs,
              (unsigned long)(millis() - pushLastMs));
     o.printf("STATUS lastrun %s\n", lastRunNote[0] ? lastRunNote : "clean");
     o.printf("STATUS mem heap=%u heap_min=%u heap_block=%u psram=%u stack_free=%u/%u/%u uptime=%lus message=%s\n",
@@ -5844,6 +5883,15 @@ static void nearPick(int i)
     }
 }
 
+// Search tab: the box to click or tap for typing a serial.
+#define SEARCH_BOX_X 12
+#define SEARCH_BOX_Y 80
+#define SEARCH_BOX_W 296
+#define SEARCH_BOX_H 26
+
+// The serial being typed in the Search tab is shown in its box, not in the status bar.
+static bool searchInBox() { return textEditing && editKind == 5 && screen == SCR_NEARBY && shTab == 3 && !shDetail; }
+
 static void nearStartSearch()
 {
     startEdit(5);
@@ -5856,7 +5904,6 @@ static void nearSetTab(int t)
     nearFocus = 0;
     shDetail = 0;
     if (t == 2) launchGen++;
-    if (t == 3) nearStartSearch();
 }
 
 // Click inside the details: make the predicted landing (or the last position) the target.
@@ -5892,7 +5939,10 @@ static void nearInput(const InputEvent &e)
     if (e.type == IN_TAP || e.type == IN_LONG) {
         if (tabHit(e.y)) return nearSetTab(e.x / 80);
         if (shDetail) return nearDetailAction();
-        if (shTab == 3) return nearStartSearch();
+        if (shTab == 3) {
+            if (e.y >= SEARCH_BOX_Y - 6 && e.y < SEARCH_BOX_Y + SEARCH_BOX_H + 6) nearStartSearch();
+            return;
+        }
         int top = listTop(nearFocus, NEAR_ROWS);
         if (e.y >= NEAR_Y0 - 1 && e.y < NEAR_Y0 - 1 + NEAR_ROWS * NEAR_ROW_H)
             nearPick(top + (e.y - NEAR_Y0 + 1) / NEAR_ROW_H);
@@ -6044,15 +6094,43 @@ static void drawNearby()
     if (shDetail) return drawNearDetail();
     long now = netTimeOk() ? (long)time(nullptr) : 0;
     if (shTab == 3) {
-        cardText(12, 60, 296, 2, UI_TEXT, "Type a serial number, then Enter.");
-        cardText(12, 80, 296, 2, UI_LABEL, "Example: X1422184. Click or tap to type.");
-        return bottomLine("search by serial", UI_LABEL);
+        // The field opens only when asked: opening the tab never traps the keys in typing.
+        cardText(12, 54, 296, 2, UI_TEXT, "Search a sonde by its serial number.");
+        bool typing = searchInBox();
+        gfx.fillRoundRect(SEARCH_BOX_X, SEARCH_BOX_Y, SEARCH_BOX_W, SEARCH_BOX_H, 4, UI_BG);
+        gfx.drawRoundRect(SEARCH_BOX_X, SEARCH_BOX_Y, SEARCH_BOX_W, SEARCH_BOX_H, 4, typing ? UI_ACCENT : UI_LINE);
+        if (typing) gfx.drawRoundRect(SEARCH_BOX_X + 1, SEARCH_BOX_Y + 1, SEARCH_BOX_W - 2, SEARCH_BOX_H - 2, 3, UI_ACCENT);
+        gfx.setViewport(SEARCH_BOX_X + 8, SEARCH_BOX_Y + 5, SEARCH_BOX_W - 16, 16);
+        gfx.setTextDatum(TL_DATUM);
+        gfx.setTextPadding(0);
+        if (typing) {
+            char t[40];
+            snprintf(t, sizeof(t), "%s%s", textInput.c_str(), (millis() / 500) % 2 ? "_" : " ");
+            gfx.setTextColor(UI_TEXT, UI_BG);
+            gfx.drawString(t, 0, 0, 2);
+        } else {
+            gfx.setTextColor(UI_LINE, UI_BG);
+            gfx.drawString("serial, e.g. X1422184", 0, 0, 2);
+        }
+        gfx.resetViewport();
+        if (typing) {
+            cardText(12, 118, 296, 2, UI_LABEL, "Enter: search   Esc: cancel");
+            return bottomLine("type the serial number", UI_LABEL);
+        }
+        cardText(12, 118, 296, 2, UI_LABEL, "Click or tap the box to type the serial,");
+        cardText(12, 136, 296, 2, UI_LABEL, "then Enter.");
+        return bottomLine("click: type a serial", UI_LABEL);
     }
     uint32_t got = shTab == 0 ? netr->sondesMs : shTab == 1 ? (netr->landedLast == LANDED_PERIOD_S[landedIdx] ? netr->landedMs : 0)
                                                           : (netr->nSites || netr->nLaunch ? 1 : 0);
     if (!got) cardText(12, 60, 296, 2, UI_LINE, netTimeOk() ? "asking SondeHub..." : "waiting for internet...");
-    else if (!nearCount) cardText(12, 60, 296, 2, UI_LINE, shTab == 2 ? "no launch sites within 400 km"
-                                                         : shTab == 0 ? "no sondes in the last 3 h" : "none in this period");
+    else if (!nearCount) {
+        char e[48];
+        if (shTab == 2) snprintf(e, sizeof(e), "no launch sites within 400 km");
+        else if (shTab == 0) snprintf(e, sizeof(e), "no sondes within %u km in the last 3 h", RADIUS_KM[cfg.nearR]);
+        else snprintf(e, sizeof(e), "none within %u km in this period", RADIUS_KM[cfg.landR]);
+        cardText(12, 60, 296, 2, UI_LINE, e);
+    }
     int top = listTop(nearFocus, NEAR_ROWS);
     const char *fid = followId();
     static uint32_t launchListMs = 0; // long site names scroll from the moment the tab is opened
@@ -6695,7 +6773,7 @@ static void webSdHash()
     uint32_t t0 = millis();
     size_t len = 0;
     uint32_t h = sdChecksum(path.c_str(), &len);
-    char b[96];
+    char b[160]; // a long path and the SD clock must fit
     snprintf(b, sizeof(b), "%s size=%u fnv=%08lx ms=%lu sdhz=%lu\n", path.c_str(), (unsigned)len, (unsigned long)h,
              (unsigned long)(millis() - t0), (unsigned long)sdHz);
     web.send(200, "text/plain", b);
@@ -6762,351 +6840,8 @@ go('s');
 </script>)HTML";
 
 // Web interface at /: Hunt, Map (Leaflet + OpenStreetMap in the browser), Radio, SondeHub, Signal, GPS, Info,
-// Settings, Files.
-static const char WEB_UI[] = R"HTML(<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1,viewport-fit=cover'>
-<title>T-Deck SondeTracker v)HTML" FW_NAME R"HTML(</title><style>
-:root{--bg:#180c08;--panel:#312010;--line:#5a4431;--label:#a48d7b;--text:#fff;--dim:#e6d2cd;--accent:#ffca39;--good:#6ad239;--warn:#ff9e42;--bad:#ff595a;--pos:#4adaff;--pred:#e669e6;--msg:#0ff;--gap:clamp(4px,1vmin,10px)}
-*{box-sizing:border-box}[hidden]{display:none!important}
-html{font-size:clamp(13px,calc(1.1vmin + 6px),26px)}
-html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;line-height:1.3}
-body{display:flex;flex-direction:column;height:100vh;height:100dvh}a{color:var(--accent)}
-header{flex:none;display:flex;align-items:center;gap:.6em;padding:.4em .8em;font-size:1.2rem;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden}
-#led{width:.65em;height:.65em;border-radius:50%;background:var(--line);flex:none}#led.on{background:var(--good)}
-.acc{color:var(--accent)}.sp{flex:1}.fl{font-size:.85em;letter-spacing:.04em}
-.bat{width:1.8em;height:.9em;border:2px solid var(--text);border-radius:3px;padding:1px;position:relative;flex:none;margin-right:4px}
-.bat:after{content:'';position:absolute;right:-5px;top:25%;width:3px;height:50%;background:var(--text)}.bat i{display:block;height:100%;background:var(--good)}
-nav,.tabs{flex:none;display:flex;gap:var(--gap)}nav{padding:0 var(--gap)}
-nav button,.tabs button{flex:1;min-width:0;background:var(--panel);color:var(--label);border-radius:.6em .6em 0 0;padding:.5em .2em;font-size:1.05rem}
-nav button.sel,.tabs button.sel{background:var(--line);color:var(--text)}
-main{flex:1;min-height:0;padding:var(--gap);border-top:3px solid var(--line)}
-section{height:100%;display:flex;flex-direction:column;gap:var(--gap);min-height:0}
-.cd{background:var(--panel);border-radius:.7em;padding:.4em .7em;min-width:0;min-height:0;overflow:hidden}
-small{display:flex;gap:.6em;justify-content:space-between;align-items:center;color:var(--label);font-size:.78rem;letter-spacing:.08em;text-transform:uppercase;white-space:nowrap}
-small span{text-transform:none;letter-spacing:0}
-.hg{flex:1;min-height:0;display:grid;gap:var(--gap);grid-template-columns:repeat(12,minmax(0,1fr));grid-template-rows:1.7fr 1fr 1fr;
-grid-template-areas:"d d d d d d d d c c c c" "a a a a v v v v h h h h" "s s s s s s g g g m m m"}
-@media(max-aspect-ratio:1/1){.hg{grid-template-columns:repeat(6,minmax(0,1fr));grid-template-rows:1.5fr 1fr 1.1fr 1fr;grid-template-areas:"d d d d c c" "a a v v h h" "s s s s s s" "g g g m m m"}}
-.q{container-type:size;display:flex;flex-direction:column}.q>div{flex:1;min-height:0;display:flex;flex-direction:column;justify-content:center}
-.big{font-size:min(46cqh,23cqw);line-height:1;white-space:nowrap;font-variant-numeric:tabular-nums}
-.mid{font-size:min(24cqh,13cqw);white-space:nowrap;font-variant-numeric:tabular-nums}
-.num{font-size:min(46cqh,26cqw);line-height:1.05;white-space:nowrap;font-variant-numeric:tabular-nums}
-u{text-decoration:none;color:var(--dim);font-size:.42em;margin-left:.3em}
-.sm{color:var(--dim);font-size:min(15cqh,5.5cqw,1rem);font-family:ui-monospace,Consolas,monospace;white-space:nowrap}
-.pos{color:var(--pos);font-size:min(28cqh,8cqw);white-space:nowrap;font-variant-numeric:tabular-nums}
-.comp svg{width:100%;height:100%}
-.sig{flex-direction:row!important;align-items:center;justify-content:flex-start!important;gap:3%}.sig i{width:4%;background:var(--line);border-radius:1px;align-self:center}
-.sig i.on{background:var(--good)}.sig b{font-weight:400;font-size:min(40cqh,20cqw);margin-left:4%}
-.warn{color:var(--warn)}.good{color:var(--good)}.bad{color:var(--bad)}.pred{color:var(--pred)}
-.land{flex:none;display:flex;align-items:center;gap:.6em;flex-wrap:wrap;padding:.5em .7em}.land .pred{font-size:1.25rem;white-space:nowrap}
-.btns{display:flex;gap:.4em;flex-wrap:wrap;align-items:center}
-button,.btn{background:var(--line);color:var(--text);border:0;border-radius:.5em;padding:.45em .9em;font:inherit;font-size:1rem;cursor:pointer;text-decoration:none;display:inline-block;white-space:nowrap}
-button:hover,.btn:hover{filter:brightness(1.2)}.pri{background:var(--accent);color:var(--bg)}
-input{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:.5em;padding:.45em;font:inherit;font-size:1rem;min-width:0}
-input:focus{outline:2px solid var(--accent);border-color:transparent}
-.seg button.sel{background:var(--accent);color:var(--bg)}
-.grow{flex:1;min-height:0;display:flex;flex-direction:column;gap:.4em}.scroll{flex:1;min-height:0;overflow:auto}
-.li{display:flex;gap:.7em;align-items:center;padding:.3em .6em;border-radius:.45em;cursor:pointer;color:var(--text);text-decoration:none;font-size:1.1rem;min-width:0}
-.li span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.li:hover,.li.sel{background:var(--line)}.li.ro{cursor:default}.li.ro:hover{background:none}
-.li b{color:var(--accent);font-weight:400;min-width:1.3em}.li em{font-style:normal;white-space:nowrap}.r{margin-left:auto;text-align:right}
-.gh{color:var(--label);font-size:.78rem;letter-spacing:.08em;text-transform:uppercase;padding:.6em .6em .1em}
-.ib{padding:.3em;line-height:0;background:none;flex:none}.ib:hover{background:var(--panel);filter:none}
-.ib svg{width:1.35em;height:1.35em;fill:none;stroke:var(--text);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}.ib[data-a=del] svg{stroke:var(--bad)}
-.k-on{color:var(--accent)}.k-good{color:var(--good)}.k-msg{color:var(--msg)}.k-text{color:var(--text)}.k-warn{color:var(--warn)}.k-na{color:var(--label);font-style:italic}.k-dim{color:var(--dim)}.k-label{color:var(--label)}
-#sbox{flex:1;min-height:0;border-radius:0 0 .7em .7em;container-type:size;padding:.3em .5em;overflow:auto}
-#sr{display:grid;grid-auto-flow:column;column-gap:1em;grid-template-columns:repeat(var(--c,1),minmax(0,1fr));
-grid-template-rows:repeat(var(--n,4),clamp(28px,calc(100cqh / var(--n,4)),3.4rem))}
-#sr .li{font-size:clamp(13px,calc(45cqh / var(--n,4)),1.5rem)}
-.fq{flex:none;display:flex;align-items:center;gap:.8em;flex-wrap:wrap}.fq .v{font-size:2.6rem;font-variant-numeric:tabular-nums}
-.row2{flex:none;display:flex;gap:var(--gap);flex-wrap:wrap}.row2>.cd{flex:1 1 14em}
-#map{flex:1;min-height:0;border-radius:.7em;background:var(--panel)}
-.drop{border:2px dashed var(--line);border-radius:.7em;padding:.5em;text-align:center;color:var(--dim);font-size:.9rem}.drop.over{border-color:var(--accent);color:var(--text)}
-.prog{flex:none;height:1.6em;background:var(--bg);border-radius:.4em;position:relative;overflow:hidden}.prog i{position:absolute;left:0;top:0;bottom:0;background:var(--good);opacity:.55}
-.prog span{position:relative;padding:0 .6em;line-height:1.6em;font-size:.9rem}
-footer{flex:none;display:flex;gap:.9em;align-items:center;padding:.45em .9em calc(.45em + env(safe-area-inset-bottom));border-top:2px solid var(--panel);font-size:1rem}
-#clk{color:var(--dim);font-variant-numeric:tabular-nums}#bm{color:var(--msg);flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.ov{position:fixed;inset:0;background:#000a;display:flex;align-items:center;justify-content:center;padding:1em;z-index:2000}
-.pop{background:var(--panel);border:2px solid var(--accent);border-radius:.8em;padding:1em 1.3em;width:min(30em,100%);max-height:90%;display:flex;flex-direction:column;gap:.6em}
-.pop p{margin:0;text-align:center}.pop .btns{justify-content:center}.pop button{min-width:5em}
-#map .leaflet-popup-content-wrapper,#map .leaflet-popup-tip{background:var(--panel);color:var(--text)}
-#map .leaflet-popup-content{font:inherit;font-size:.95rem;margin:.55em .8em;width:auto!important}#map a.btn{color:var(--text)}
-#map .leaflet-popup-content .btns{margin-top:.4em;flex-wrap:nowrap;gap:.3em}#map .leaflet-popup-content .btn{padding:.3em .55em;font-size:.85rem}
-nav{overflow-x:auto;scrollbar-width:none}nav::-webkit-scrollbar{display:none}nav button{flex:1 0 auto;padding:.5em .7em}
-#sid{min-width:0;overflow:hidden;text-overflow:ellipsis}#ask{z-index:2001}.pop .ib{min-width:0}
-#rcd,#nst,#ml,#gdt,#rnow,.cd>.sm{white-space:normal}.k-bad{color:var(--bad)}.k-pos{color:var(--pos)}
-@media(max-width:480px){header .fl{display:none}#nl .ty{display:none}}
-#a>.q{flex:2}
-@media(max-width:700px),(max-height:560px){main{overflow:auto}#r,#n,#a,#g,#i{height:auto;min-height:100%}#r .grow,#n .grow{min-height:18em;flex:none}#a>.q{flex:2 0 14em}}
-</style>
-<header><i id=led></i><b class=acc id=sf>---.---</b><span id=sid></span><span class=sp></span><span class="fl bad" id=sup></span><span class="fl good" id=sfl></span><span class=bat><i id=sbat></i></span><button class=ib id=lk aria-label="Lock or unlock the T-Deck keys" title="Lock / unlock the T-Deck keys" onclick="act('lock&v='+(S&&S.locked?0:1))"><svg viewBox="0 0 24 24"><rect x=5 y=11 width=14 height=10 rx=2 /><path id=lkp d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></button><button class=ib title=More aria-label="More: About, Restart" onclick=menu()><svg viewBox="0 0 24 24"><circle cx=12 cy=5 r=1.5 /><circle cx=12 cy=12 r=1.5 /><circle cx=12 cy=19 r=1.5 /></svg></button></header>
-<nav><button data-t=h>Hunt</button><button data-t=m>Map</button><button data-t=r>Radio</button><button data-t=n>SondeHub</button><button data-t=a>Signal</button><button data-t=g>GPS</button><button data-t=i>Info</button><button data-t=s>Settings</button><button data-t=f>Files</button></nav>
-<main>
-<section id=h><div class=hg>
-<div class="cd q" style=grid-area:d><small>Distance<span id=hsrc></span></small><div><div class=big><span id=hd>-</span><u id=hdu></u></div><div class=mid id=hb>&nbsp;</div></div></div>
-<div class="cd comp" style=grid-area:c><svg viewBox="-64 -64 128 128"><circle r=58 fill=none style=stroke:var(--line) stroke-width=4 /><g id=ticks></g>
-<text y=-36 text-anchor=middle dominant-baseline=middle style=fill:var(--bad) font-size=16>N</text><text x=38 text-anchor=middle dominant-baseline=middle style=fill:var(--label) font-size=13>E</text>
-<text y=38 text-anchor=middle dominant-baseline=middle style=fill:var(--label) font-size=13>S</text><text x=-38 text-anchor=middle dominant-baseline=middle style=fill:var(--label) font-size=13>W</text>
-<g id=ndl><path d="M0-48L15 22 0 12-15 22Z" style=fill:var(--good) /><circle r=5 style=fill:var(--bg) /></g><text id=cmode x=62 y=-56 text-anchor=end style=fill:var(--pos) font-size=11></text></svg></div>
-<div class="cd q" style=grid-area:a><small>Altitude</small><div><div class=num><span id=ha>-</span><u>m</u></div></div></div>
-<div class="cd q" style=grid-area:v><small>V-speed</small><div><div class=num><span id=hv>-</span><u>m/s</u></div></div></div>
-<div class="cd q" style=grid-area:h><small>H-speed<span id=hhd></span></small><div><div class=num><span id=hh>-</span><u>km/h</u></div></div></div>
-<div class="cd q" style=grid-area:s><small>Sonde<span id=hsa></span></small><div><div class=pos id=hpos>-</div><div class=sm id=hsx></div></div></div>
-<div class="cd q" style=grid-area:g><small>Signal</small><div class=sig id=hsig></div><div class=sm id=hrx></div></div>
-<div class="cd q" style=grid-area:m><small>Me</small><div><div class=mid id=hme>-</div><div class=sm id=hms></div></div></div>
-</div>
-<div class="cd land"><span class=pred id=hp>no landing prediction yet</span><span class=sm id=hlost></span><span class=sp></span><span class=btns id=hpn></span></div>
-<div class="cd land"><span class="btns seg" id=hnv><button data-v=sonde>To sonde</button><button data-v=land>To landing</button><button data-v=srv id=hnsrv hidden>To server point</button></span><span class=sp></span>
-<span class=btns><button onclick=tgtDlg()>Target</button><button onclick=kml()>KML</button><button onclick="if(confirm('Reset the counters, the received position and the prediction? A typed target stays.'))act('reset')">Reset</button><button id=hmu onclick="act('mute')">Sound off</button></span></div>
-</section>
-<section id=m hidden><div class=btns><span class="btns seg" id=mc><button data-c=b class=sel title="me, the sonde, its track and the landing">Both</button><button data-c=me>Me</button><button data-c=so>Sonde</button></span><label><input type=checkbox id=mf checked> follow</label><span class=sm id=ml>map from OpenStreetMap: needs internet on this device</span></div><div id=map></div></section>
-<section id=r hidden>
-<div class="cd fq"><span class="v acc" id=rfv>-</span><span class=sm id=rnow></span><span class=sp></span>
-<span class=btns><button onclick="act('step&v=-10')">-10k</button><button onclick="act('step&v=-1')">-1k</button><button onclick="act('step&v=1')">+1k</button><button onclick="act('step&v=10')">+10k</button>
-<input id=rf type=number step=0.001 min=400 max=406 inputmode=decimal placeholder=MHz style=width:7em><button class=pri onclick=setF()>Set</button></span></div>
-<div class=row2><div class=cd><small>Sonde type</small><div class="btns seg" id=rt></div></div><div class=cd><small>Polarity</small><div class="btns seg" id=rpo><button data-v=auto>Auto</button><button data-v=normal>Normal</button><button data-v=inverted>Inverted</button></div></div>
-<div class=cd><small>Scan<span id=rss></span></small><div class=btns><button id=rs onclick=scan()>Start scan</button></div></div></div>
-<div class=cd id=rsc hidden><small>Scan 400-406 MHz<span id=rsp></span></small><canvas id=rcv style=width:100%;height:7em;display:block></canvas><div class=sm id=rcd></div></div>
-<div class="cd grow"><small>Frequency presets</small><div class=btns><input id=rq placeholder="search name, group, MHz" oninput=presets() style=flex:1><button onclick="act('preset&i=-1').then(loadP)">Auto (no preset)</button><button onclick="act('pnext').then(loadP)">Next</button><button onclick=psave()>Save current</button><button onclick="act('peu').then(loadP)">Add European sites</button></div><div class=scroll id=rp></div></div>
-</section>
-<section id=n hidden style=gap:0><div class=tabs id=nt><button data-k=near class=sel>Near</button><button data-k=landed>Landed</button><button data-k=launches>Launches</button><button data-k=search>Search</button></div>
-<div class="cd grow" style="border-radius:0 0 .7em .7em"><div class=btns id=nbar></div><div class=sm id=nst></div><div class=scroll id=nl></div></div></section>
-<section id=a hidden><div class="cd q"><small>Signal now<span id=aag></span></small><div><div class=big><span id=ai>-</span><u>dBm</u></div><div class=mid id=ap>&nbsp;</div></div></div>
-<div class=cd><div class=prog style=height:2.2em><i id=abar></i><b id=apk style="position:absolute;top:0;bottom:0;width:3px;background:var(--warn)"></b><span id=abt></span></div><div class=sm style=display:flex;justify-content:space-between><span>-120</span><span>-70</span><span>-20 dBm</span></div></div>
-<div class=row2><div class="cd q" style=height:6em><small>Last frame</small><div><div class=mid id=alf>-</div></div></div><div class="cd q" style=height:6em><small>Sonde</small><div><div class=mid id=ads>-</div></div></div></div>
-<div class="cd btns"><label><input type=checkbox id=atone> tone in this browser (pitch follows the signal)</label></div></section>
-<section id=g hidden><div class=cd><div class=big id=gst style=font-size:2.2rem>-</div><div class=sm id=gdt></div></div>
-<div class="cd grow"><small>Satellites in view<span id=gsum></span></small><canvas id=gcv style=width:100%;flex:1;min-height:8em;display:block></canvas></div>
-<div class=cd><div class=pos id=gpos style=font-size:1.3rem>-</div><div class=sm id=gmv></div><div class=sm id=gaid></div></div></section>
-<section id=i hidden><div class="cd scroll" id=il style=font-family:ui-monospace,Consolas,monospace;font-size:1rem;line-height:1.5></div></section>
-<section id=s hidden style=gap:0><div class=tabs id=st></div><div class=cd id=sbox><div id=sr></div></div></section>
-<section id=f hidden><div class="cd grow"><small>SD card<span class=acc id=fpath>/</span></small>
-<div class=btns><button onclick="ls('/')">/</button><button onclick="ls(SDD)">my folder</button><button onclick="ls(SDD+'/sondehub')">sondehub</button><button onclick="ls(SDD+'/sonde')">sonde</button><button onclick="ls('/downloads')">/downloads</button><span class=sp></span><label class="btn pri">Upload files<input type=file id=fu multiple hidden></label></div>
-<div class=drop id=fdrop>Drop files here to copy them to <b id=fdd>/</b>. A firmware .bin goes in /downloads, where the Launcher finds it. While a file is copied the T-Deck does not receive.</div>
-<div class=prog id=fprog hidden><i></i><span></span></div><div class=scroll id=ft></div></div></section>
-</main>
-<footer><span id=clk></span><span id=bm></span><a id=dbg href=/debug hidden>debug</a></footer>
-<div class=ov id=ask hidden><div class=pop><p id=a1></p><p class=sm id=a2></p><div class=btns><button class=pri onclick=ans(0)>No</button><button onclick=ans(1)>Yes</button></div></div></div>
-<div class=ov id=dlg hidden><div class=pop><small id=dt></small><div class=scroll id=db></div><div class=btns id=dc><button onclick=closeDlg()>Close</button></div></div></div>
-<script>
-const SHDOC=')HTML" SH_DOC_URL R"HTML(',$=i=>document.getElementById(i),TYPES=['AUTO','RS41','DFM','M10/M20','iMet54'],CD=['N','NE','E','SE','S','SW','W','NW'],
-SRC={radio:'received',net:'from SondeHub',memory:'last known',manual:'manual target'},TABS='hmrnagisf',PER=['3 h','12 h','24 h','7 days'];
-let SDD='/',S=null,tab='h',P=null,SD=null,stab=0,thIdx=-1,LM=null,mk={},fitDone=0,mc='b',tg=-1,tn=0,mBusy=0,dir='/',note='',noteT=0,busy=0,nPoll=0;
-const AC={method:'POST',headers:{'X-TDeck':'1'}};
-const get=(u,o)=>fetch(u,o).then(r=>r.ok?r:r.text().then(t=>{throw new Error(t.trim()||'error '+r.status)}));
-const js=u=>get(u).then(r=>r.json());
-const f=(x,d)=>x==null||isNaN(x)?'-':Number(x).toFixed(d);
-const esc=s=>String(s).replace(/[&<>'"]/g,c=>'&#'+c.charCodeAt(0)+';');
-const cd=d=>CD[Math.round((((d%360)+360)%360)/45)%8];
-const css=n=>getComputedStyle(document.documentElement).getPropertyValue('--'+n).trim();
-function html(id,h){const e=$(id);if(e._h!==h){e._h=h;e.innerHTML=h}}
-function txt(id,t){const e=$(id);if(e.textContent!==String(t))e.textContent=t}
-function say(t){note=t;noteT=Date.now();bar()}
-function bar(){txt('bm',S&&S.msg?S.msg:Date.now()-noteT<8000?note:'')}
-function act(q){return get('/api/do?a='+q,AC).then(r=>r.text()).then(x=>{x=x.trim();if(x&&x!='OK')say(x);setTimeout(poll,250);return x}).catch(e=>say(e.message))}
-function nav(lat,lon){return `<a class=btn target=_blank rel=noopener href="https://www.google.com/maps/dir/?api=1&destination=${lat},${lon}">Navigate</a>`}
-for(let a=0;a<360;a+=30)$('ticks').innerHTML+=`<line y1=-58 y2=${a%90?-51:-47} style=stroke:var(--label) stroke-width=2 transform="rotate(${a})" />`;
-for(let i=0;i<5;i++)$('hsig').innerHTML+=`<i style=height:${8+i*6}cqh></i>`;$('hsig').innerHTML+='<b id=hr>-</b>';
-TYPES.forEach((t,i)=>{const b=document.createElement('button');b.textContent=t;b.onclick=()=>act('type&v='+i);$('rt').append(b)});
-document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>go(b.dataset.t));
-function go(t){tab=t;document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('sel',b.dataset.t==t));
-for(const x of TABS)$(x).hidden=x!=t;if(t=='m')mapOpen();if(t=='r')loadP();if(t=='n')shLoad();if(t=='s')loadS();if(t=='f')ls(dir);if(typeof tabOpen=='function')tabOpen(t);try{localStorage.tdTab=t}catch(e){}}
-let pIn=0,setG=-1;function poll(){if(busy||pIn||document.hidden)return;pIn=1;nPoll++;js('/api/state').finally(()=>pIn=0).then(s=>{S=s;if(s.sddir)SDD=s.sddir;if(s.theme!=thIdx)theme(s.theme);show()}).catch(()=>{txt('sid','T-Deck not reachable');$('led').className=''})}
-function theme(i){js('/api/theme').then(t=>{thIdx=i;for(const k in t)document.documentElement.style.setProperty('--'+k,t[k]);if(LM)mapRecolor()}).catch(()=>{})}
-function show(){const s=S,o=s.sonde;$('led').className=o.frame_age>=0&&o.frame_age<5?'on':'';txt('sf',f(s.freq,3));txt('sid',o.have?o.id:'');
-txt('sup',[s.up.rs?'RS':'',s.up.fi?'FI':''].filter(x=>x).join(' '));txt('sfl',[s.scan?'SCAN':'',s.sd?'SD':'','G'+s.gps.sats].filter(x=>x).join(' '));
-$('sbat').style.width=s.batt+'%';$('sbat').style.background=s.batt<20?css('bad'):'';txt('clk',s.time);$('dbg').hidden=!s.debug;
-$('ask').hidden=!s.ask.open;txt('a1',s.ask.l1);txt('a2',s.ask.l2);
-if(s.tdist!=null){const d=s.tdist,k=d>=1000;txt('hd',k?f(d/1000,d<10000?2:1):f(d,0));txt('hdu',k?'km':'m');
-txt('hb',`${f(s.tbrg,0)} ${cd(s.tbrg)}`+(s.to=='sonde'&&s.elev!=null?`  elev ${s.elev>=0?'+':''}${f(s.elev,0)}°`:''));
-const up=s.hdg>=0;$('ndl').setAttribute('transform',`rotate(${up?s.tbrg-s.hdg:s.tbrg})`);$('ndl').style.display='';txt('cmode',up?'AHEAD':'N UP')}
-else{txt('hd','-');txt('hdu','');txt('hb',!o.have?(s.wait||'no sonde yet'):s.gps.fix?'':'waiting for my GPS fix');$('ndl').style.display='none';txt('cmode','')}
-txt('hsrc',s.to=='land'?'to landing':s.to=='srv'?'to '+(s.tag||'server')+' landing':o.have?SRC[o.src]||o.src:'');
-[...$('hnv').children].forEach(b=>b.classList.toggle('sel',b.dataset.v==s.nav));$('hnsrv').hidden=!s.srvok&&s.nav!='srv';if(s.tag)txt('hnsrv','To '+s.tag);
-txt('hmu',s.mute?'Sound on':'Sound off');$('lkp').setAttribute('d',s.locked?'M8 11V7a4 4 0 0 1 8 0v4':'M8 11V7a4 4 0 0 1 7.5-2');$('lk').title=s.locked?'T-Deck keys locked: tap to unlock':'Lock the T-Deck keys';
-txt('hlost',s.lost>0?`signal lost below ~${f(s.lost,0)} m`:'');txt('ha',o.have?f(o.alt,0):'-');txt('hv',o.have?f(o.vv,1):'-');$('hv').className=o.have&&o.vv<0?'warn':'';
-txt('hh',o.have?f(o.vh,1):'-');txt('hhd',o.have&&o.vh>1?`${cd(o.dir)} ${f(o.dir,0)}`:'');
-txt('hpos',o.have?`${f(o.lat,5)}  ${f(o.lon,5)}`:'-');txt('hsa',o.have?(o.src=='radio'?`${s.ssats} sat  `:'')+`age ${o.age} s`:'');$('hsa').className=s.stale?'bad':'';
-txt('hsx',o.have?(s.info||[o.model,o.batt?f(o.batt,1)+'V':''].filter(x=>x).join('  ')):'');
-const nb=o.rssi?Math.max(0,Math.min(5,Math.round((o.rssi+122)/10))):0;[...$('hsig').children].forEach((e,i)=>{if(i<5)e.className=i<nb?'on':''});
-txt('hr',o.rssi?f(o.rssi,0):'-');txt('hrx',(o.frame_age>=0?`frame ${o.frame_age} s ago`:'no frames yet')+(s.okpct>=0?`  ok ${s.okpct}%`:''));
-txt('hme',s.gps.fix?`${s.gps.sats} sat`:'no fix');txt('hms',s.gps.fix?`${f(s.gps.kmh,0)} km/h`:`${s.gps.sats} sat`);
-if(s.pred){const p=s.pred,e=p.eta;txt('hp',`${p.tag?p.tag.replace(/ LAND$/,'')+' ':''}LAND ${f(p.lat,4)} ${f(p.lon,4)}`+(p.conf>=0?` (${p.conf}%${p.m50>=0?', '+f(p.m50,1)+' km':''})`:'')+(e>0?` in ${Math.floor(e/60)}m${String(e%60).padStart(2,'0')}s`:''));html('hpn',nav(p.lat,p.lon))}
-else if(o.have){txt('hp',`SONDE ${f(o.lat,4)} ${f(o.lon,4)}`);html('hpn',nav(o.lat,o.lon))}
-else{txt('hp','no landing prediction yet');html('hpn','')}
-txt('rfv',f(s.freq,3)+' MHz');txt('rnow',`${s.rx}, ${s.pol}, BW ${f(s.bw,1)} kHz, idle ${f(s.idle,0)} dBm`);[...$('rpo').children].forEach(b=>b.classList.toggle('sel',b.dataset.v==s.pol));
-$('rsc').hidden=!s.scan;if(tab=='r'&&s.scan)scanPoll();[...$('rt').children].forEach((b,i)=>b.classList.toggle('sel',i==s.stype));
-txt('rs',s.scan?'Stop scan':'Start scan');$('rs').className=s.scan?'pri':'';txt('rss',s.scan?'scanning...':'');
-if(tab=='m')mapPoll();if(tab=='s'&&$('dlg').hidden&&(s.setgen!=setG||nPoll%15==0)){setG=s.setgen;loadS()}if(tab=='n'&&nPoll%5==0&&!shDet)shLoad();if(tab=='g')gpsLoad();if(tab=='i')infoLoad();bar()}
-// Signal: fast while the tab is open; the peak of the last 4 s as on the T-Deck; an optional tone.
-let liveT=0,pk=[],actx=null,osc=null,gain=null;
-function tabOpen(t){clearInterval(liveT);if(t=='a')liveT=setInterval(live,500);else toneOff();if(t=='g')gpsLoad();if(t=='i')infoLoad()}
-let lIn=0;function live(){if(lIn||document.hidden)return;lIn=1;js('/api/live').finally(()=>lIn=0).then(d=>{const now=Date.now();pk=pk.filter(x=>now-x[0]<4000);pk.push([now,d.idle]);const peak=Math.max(...pk.map(x=>x[1]));
-txt('ai',f(d.idle,1));txt('ap','peak '+f(peak,1)+' dBm');const pc=v=>Math.max(0,Math.min(100,(v+120)));$('abar').style.width=pc(d.idle)+'%';$('apk').style.left=pc(peak)+'%';
-txt('alf',d.fage>=0?`${f(d.last,0)} dBm, ${d.fage} s ago`:'no frames yet');txt('ads',d.dist!=null?`${km(d.dist)} ${f(d.brg,0)} ${cd(d.brg)}`:'no distance');txt('aag',d.gage>=0?`position ${d.gage} s old`:'');
-if($('atone').checked)tone(d.idle);else toneOff()}).catch(()=>{})}
-$('atone').onchange=e=>{if(!e.target.checked)return toneOff();try{if(!actx){actx=new AudioContext();osc=actx.createOscillator();gain=actx.createGain();gain.gain.value=0;osc.connect(gain);gain.connect(actx.destination);osc.start()}actx.resume()}catch(x){}};
-function tone(v){try{if(!actx)return;
-osc.frequency.value=300+Math.max(0,Math.min(100,v+120))*12;gain.gain.setTargetAtTime(0.08,actx.currentTime,0.02);gain.gain.setTargetAtTime(0,actx.currentTime+0.15,0.03)}catch(e){}}
-function toneOff(){if(gain&&actx)gain.gain.setTargetAtTime(0,actx.currentTime,0.02)}
-let gT=0;function gpsLoad(){if(Date.now()-gT<1500)return;gT=Date.now();js('/api/gps').then(d=>{txt('gst',d.fix?(d.type==2?'2D':'3D')+' FIX':d.seen?'NO FIX':'NO GPS DATA');$('gst').className='big '+(d.fix?'good':d.seen?'warn':'bad');
-txt('gdt',[d.fix?`${d.used} used  HDOP ${f(d.hdop,1)}  PDOP ${f(d.pdop,1)}`:'',d.first?`first fix after ${d.first} s`:d.seen?'searching since power-on':''].filter(x=>x).join('   '));
-const tr=d.sv.filter(x=>x[4]>0);const sy={};d.sv.forEach(x=>sy[x[0]]=(sy[x[0]]||0)+1);const NM={G:'GPS',R:'GLO',E:'GAL',C:'BDS',J:'QZS'};
-txt('gsum',`in view ${d.sv.length}, tracked ${tr.length}: `+Object.keys(sy).map(k=>`${NM[k]} ${sy[k]}`).join(' '));
-const[x,w,h]=canv('gcv');x.fillStyle=css('panel');x.fillRect(0,0,w,h);
-const bw=Math.max(6,Math.min(28,w/Math.max(1,tr.length)-4));tr.forEach((s,i)=>{const bh=Math.min(1,s[4]/50)*(h-18);x.fillStyle=css(s[4]>=35?'good':s[4]>=25?'pos':'warn');
-x.fillRect(4+i*(bw+4),h-16-bh,bw,bh);if(bw>=16){x.fillStyle=css('label');x.font='11px sans-serif';x.fillText(s[0]+s[1],4+i*(bw+4),h-3)}});
-txt('gpos',d.fix?`${f(d.lat,6)}  ${f(d.lon,6)}`:d.saved?`last fix ${f(d.saved[0],4)} ${f(d.saved[1],4)}`:'no position yet');
-txt('gmv',d.fix?`${f(d.alt,0)} m asl  ${f(d.kmh,1)} km/h  ${f(d.crs,0)} ${cd(d.crs)}`:'');txt('gaid',`${d.clock} ${d.utc?'UTC':'local'}   aid: ${d.aid}`)}).catch(()=>{})}
-let iT=0;function infoLoad(){if(Date.now()-iT<4500)return;iT=Date.now();js('/api/info').then(d=>html('il',d.l.map(x=>`<div class=k-${x[1]}>${esc(x[2])||'&nbsp;'}</div>`).join(''))).catch(()=>{})}
-// SondeHub tab: the lists of the T-Deck's SondeHub page, from its own data (the query stays alive while open).
-let shk='near',shp=2,shq='',shD=null,shDet=0,shLast='';
-$('nt').onclick=e=>{const b=e.target.closest('button');if(!b)return;shDet=0;if(b.dataset.k=='landed'&&shk=='landed')shp=(shp+1)%4;shk=b.dataset.k;[...$('nt').children].forEach(x=>x.classList.toggle('sel',x==b));$('nl').innerHTML='';shLoad()};
-const km=m=>m==null?'-':m>=10000?f(m/1000,0)+' km':m>=1000?f(m/1000,1)+' km':f(m,0)+' m';
-const ago=a=>a<0?'':a<120?a+' s':a<7200?Math.round(a/60)+' min':Math.round(a/3600)+' h';
-const ut=t=>{const d=new Date(t*1000);return d.toLocaleDateString([],{weekday:'short',day:'numeric'})+' '+d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})};
-const shl=x=>`<a class=btn target=_blank rel=noopener href="https://sondehub.org/${encodeURIComponent(x)}">SondeHub</a>`;
-function shLoad(){if(shk=='search'){html('nbar',`<input id=nq placeholder="serial, e.g. X1234567" style=flex:1 value="${esc(shq)}"><button class=pri id=nqo>Search</button>`);
-$('nqo').onclick=()=>{shq=$('nq').value.trim().toUpperCase();shSum()};$('nq').onkeydown=k=>{if(k.key=='Enter')$('nqo').click()};if(shq)shSum();else{txt('nst','');html('nl','')}return}
-html('nbar',shk=='landed'?`<span class=sm>last</span><span class="btns seg" id=npp>${PER.map((p,i)=>`<button data-p=${i} class="${i==shp?'sel':''}">${p}</button>`).join('')}</span>`:'');
-if(shk=='landed')$('npp').onclick=e=>{const b=e.target.closest('button');if(b){shp=+b.dataset.p;shLoad()}};
-js('/api/sh?l='+shk+(shk=='landed'?'&p='+shp:'')).then(d=>{shD=d;if(!d.net){txt('nst','Internet via Wi-Fi is off: turn it on in Settings, Network.');html('nl','');return}
-if(!d.ready){txt('nst',d.time?'asking SondeHub...':'waiting for the time from the internet...');return}
-if(shk=='launches'){txt('nst',d.rows.length?'next launches within 400 km':'no launch sites nearby');
-html('nl',d.rows.map(x=>`<div class=li data-i=${x.i}><span>${ut(x.time)}  ${esc(x.site)}</span><em class="r sm">${f(x.km,0)} km${x.land?' &rarr; landing':''}</em></div>`).join(''));return}
-txt('nst',`${d.rows.length} ${shk=='near'?'sondes in the last 3 h':'landed in the last '+PER[d.p]}, updated ${ago(d.age)} ago`+(d.follow?`  -  following ${d.follow}`:''));
-html('nl',d.rows.map(x=>`<div class=li data-s="${esc(x.s)}"><span class="${x.s==d.follow?'good':shk=='near'&&x.vv<-1.5?'warn':''}">${esc(x.s)}</span><em class="sm ty">${esc(x.t)}</em><em class="r">${x.d!=null?km(x.d)+' '+cd(x.b):''}</em><em class=sm style=min-width:9em;text-align:right>${f(x.alt,0)} m ${x.vv>=0?'+':''}${f(x.vv,1)}  ${ago(x.age)}</em></div>`).join('')||'<div class=sm>none</div>')}).catch(e=>say(e.message))}
-$('nl').onclick=e=>{const r=e.target.closest('.li');if(!r||!shD)return;if(shk=='launches')return r.dataset.i!=null&&shLaunch(+r.dataset.i);const s=r.dataset.s;if(!s)return;
-if(shk=='landed'){shq=s;shDet=1;return shSum()}const x=shD.rows.find(y=>y.s==s);if(!x)return;const fol=s==shD.follow;
-openDlg(s,`<p>${esc(x.t)}  ${f(x.f,3)} MHz</p><p class=sm>${f(x.alt,0)} m, ${x.vv>=0?'+':''}${f(x.vv,1)} m/s, ${f(x.vh,1)} m/s, seen ${ago(x.age)} ago${x.d!=null?'<br>'+km(x.d)+' '+cd(x.b)+' from here':''}</p>
-<div class=btns><button class=pri id=nfo>${fol?'Stop following':'Follow and tune'}</button>${shl(s)}${nav(x.lat,x.lon)}</div>`);$('nfo').onclick=()=>{closeDlg();act(fol?'unfollow':'follow&s='+encodeURIComponent(s)).then(shLoad)}}
-function shSum(){if(shq!=shLast){shLast=shq;txt('nst','asking SondeHub for '+shq+'...');html('nl','')}js('/api/sh?l=summary&s='+encodeURIComponent(shq)).then(d=>{if(!d.net){txt('nst','Internet via Wi-Fi is off');return}
-if(!d.ready){setTimeout(()=>{if(tab=='n'&&(shk=='search'||shk=='landed'))shSum()},2500);return}if(!d.found){txt('nst',shq+': not found on SondeHub');return}
-txt('nst','');const p=[`<div class=gh>${esc(d.s)} ${esc(d.t)}${d.rec?' - recovered':''}</div>`,
-d.launch?`<div class=li>Launch<em class=r>${ut(d.launch[2])}${d.site?' site '+esc(d.site):''}</em></div>`:'',d.burst?`<div class=li>Burst<em class=r>${f(d.burst,0)} m</em></div>`:'',
-d.last?`<div class=li>Last frame<em class=r>${f(d.last[2],0)} m ${d.last[3]>=0?'+':''}${f(d.last[3],1)} m/s, ${ut(d.last[4])}</em></div><div class=li>Last position<em class=r>${f(d.last[0],5)} ${f(d.last[1],5)}${d.d!=null?', '+km(d.d)+' '+cd(d.b):''}</em></div>`:'',
-d.land?`<div class=li>Predicted landing<em class="r pred">${f(d.land[0],5)} ${f(d.land[1],5)}</em></div>`:'',d.f?`<div class=li>Frequency<em class=r>${f(d.f,3)} MHz</em></div>`:'',
-`<div class=btns style=padding:.5em>${shDet?'<button id=nbk>Back to the list</button>':''}<button class=pri id=nst2>Make ${d.land?'the landing':'the last position'} my target</button>${shl(d.s)}${d.land?nav(d.land[0],d.land[1]):d.last?nav(d.last[0],d.last[1]):''}</div>`];
-html('nl',p.join(''));$('nst2').onclick=()=>act('shtarget&s='+encodeURIComponent(d.s));if($('nbk'))$('nbk').onclick=()=>{shDet=0;shLast='';shLoad()}}).catch(e=>say(e.message))}
-function shLaunch(i){const x=shD.rows.find(y=>y.i==i);if(!x)return;
-openDlg(x.site,`<p>${ut(x.time)}  ${f(x.f,3)} MHz, ${f(x.km,0)} km</p><p class=sm>burst ${f(x.burst,0)} m, ascent ${f(x.asc,1)} m/s, descent ${f(x.desc,1)} m/s</p>`+
-(x.land?`<p class=pred>predicted landing ${f(x.land[0],4)} ${f(x.land[1],4)} at ${ut(x.land[2])}</p><div class=btns><button class=pri id=nlo>Make it my target</button>${nav(x.land[0],x.land[1])}</div>`:`<p class=sm>${x.tried?'no prediction for this launch':'prediction on its way...'}</p>`));
-if(x.land)$('nlo').onclick=()=>{closeDlg();act('shtarget&t='+x.time)}}
-function setF(){const v=$('rf').value;if(v)act('freq&v='+v);$('rf').value='';$('rf').blur()}
-$('rf').onkeydown=e=>{if(e.key=='Enter')setF()};
-function scan(){act(S&&S.scan?'stop':'scan')}
-function ans(y){$('ask').hidden=true;act('ask&yes='+y).then(()=>{if(tab=='s')setTimeout(loadS,300);if(tab=='r')setTimeout(loadP,300)})}
-function loadP(){js('/api/presets').then(p=>{P=p;presets()}).catch(e=>say(e.message))}
-function presets(){if(!P)return;const q=$('rq').value.toLowerCase();let h='',g=null;
-P.p.forEach((x,i)=>{if(q&&!(x.n+' '+x.g+' '+x.f.toFixed(3)+' '+x.t).toLowerCase().includes(q))return;
-if(x.g!==g){g=x.g;h+=`<div class=gh>${esc(g||'Presets')}</div>`}
-h+=`<div class="li${i==P.cur?' sel':''}" data-i=${i}><span>${esc(x.n)}</span><em class="r acc">${x.f.toFixed(3)}</em><em class=sm style=min-width:5em;text-align:right>${esc(x.t)}</em>${ic('del')}</div>`});
-$('rp').innerHTML=h||'<div class=sm>no preset found</div>'}
-$('rp').onclick=e=>{const r=e.target.closest('.li');if(!r)return;if(e.target.closest('[data-a=del]'))return act('pdel&i='+r.dataset.i);act('preset&i='+r.dataset.i).then(loadP)};
-$('hnv').onclick=e=>{const b=e.target.closest('button');if(b)act('nav&v='+b.dataset.v)};
-$('rpo').onclick=e=>{const b=e.target.closest('button');if(b)act('pol&v='+b.dataset.v)};
-function inputDlg(t,o,cb){openDlg(t,`<div class=btns><input id=et type=${o.type||'text'} autocomplete=off${o.ml?' maxlength='+o.ml:''} placeholder="${esc(o.ph||'')}" value="${esc(o.val||'')}" style=flex:1><button class=pri id=eo>${o.btn||'Save'}</button>${o.own?'<button onclick=closeDlg()>Cancel</button>':''}</div>`+(o.note?`<div class=sm>${o.note}</div>`:''),o.own);
-const e=$('et');e.focus();e.onkeydown=k=>{if(k.key=='Enter')$('eo').click()};$('eo').onclick=()=>{const v=e.value;closeDlg();cb(v)};return e}
-function tgtDlg(){inputDlg('Manual target',{ph:'lat lon, e.g. 38.01 12.53',btn:'Set',note:'Distance and arrow point here until a sonde is received.'},v=>{v=v.trim();if(v)act('target&v='+encodeURIComponent(v))})}
-function kml(){say('KML: exporting (the T-Deck pauses reception for a few seconds)...');act('kml').then(x=>{if(x&&x.startsWith('KML ')){const p=x.slice(4);say('KML ready');location.href='/dl?f='+encodeURIComponent(p)}})}
-function psave(){inputDlg('Save the current frequency as a preset',{ph:'name',ml:24},v=>{v=v.trim();if(v)act('psave&n='+encodeURIComponent(v))})}
-function menu(){openDlg('T-Deck',`<div class=btns style=flex-direction:column;align-items:stretch><button id=mab>About</button><button id=mrb>Restart the T-Deck</button></div>`);
-$('mab').onclick=()=>openDlg('About',`<p>T-Deck SondeTracker ${esc(S?S.v:'')}</p><p class=sm>Radiosonde receiver and hunting tool for the LilyGO T-Deck Plus, by IT9KVB.</p><p><a target=_blank rel=noopener href="https://github.com/N1k0droid/t-deck-sonde-tracker">github.com/N1k0droid/t-deck-sonde-tracker</a></p><p class=sm>Maps: &copy; OpenStreetMap contributors.</p>`);
-$('mrb').onclick=()=>{if(confirm('Restart the T-Deck now?')){closeDlg();act('reboot');say('restarting...')}}}
-let scT=0;function scanPoll(){if(Date.now()-scT<1000)return;scT=Date.now();js('/api/scan').then(drawScan).catch(()=>{})}
-function canv(id){const c=$(id),r=devicePixelRatio||1,w=c.clientWidth,h=c.clientHeight;c.width=w*r;c.height=h*r;const x=c.getContext('2d');x.scale(r,r);return[x,w,h]}
-let lastScan=null;function drawScan(d){lastScan=d;const[x,w,h]=canv('rcv'),n=d.bins,v=(str,i)=>parseInt(str.substr(i*2,2),16)-160;
-const y=db=>h-(Math.max(-130,Math.min(-40,db))+130)/90*h;x.fillStyle=css('panel');x.fillRect(0,0,w,h);
-const line=(str,col,lim)=>{x.strokeStyle=col;x.beginPath();for(let i=0;i<lim;i++){const X=i*w/n,Y=y(v(str,i));i?x.lineTo(X,Y):x.moveTo(X,Y)}x.stroke()};
-line(d.h,css('line'),n);line(d.r,css('good'),d.phase==1?d.pos:n);x.strokeStyle=css('warn');x.setLineDash([4,4]);x.beginPath();x.moveTo(0,y(d.noise));x.lineTo(w,y(d.noise));x.stroke();x.setLineDash([]);
-x.fillStyle=css('bad');d.c.forEach(k=>{const X=(k[0]-400000)/10*w/n;x.fillRect(X-1,0,3,h)});
-txt('rsp',[`presets ${d.pos}/${d.np}`,`sweeping ${Math.round(d.pos*100/n)}%`,'listening','found'][d.phase]+`  round ${d.round}  ${d.s} s`);
-txt('rcd',d.c.length?d.c.map(k=>`${k[3]?'> ':''}${(k[0]/1000).toFixed(3)} MHz ${k[1]} dBm ${TYPES[k[2]]||''}`).join('   '):'no candidates yet')}
-function loadS(){js('/api/settings').then(d=>{SD=d;drawS()}).catch(e=>say(e.message))}
-function row(i){for(const t of SD.tabs)for(const x of t.rows)if(x.i==i)return x}
-function drawS(){const d=SD,rows=d.tabs[stab].rows;html('st',d.tabs.map((t,i)=>`<button class="${i==stab?'sel':''}" data-i=${i}>${esc(t.name)}</button>`).join(''));
-const sb=$('sbox'),nc=rows.length*28>sb.clientHeight&&sb.clientWidth>=560?2:1;
-$('sr').style.setProperty('--n',Math.ceil(rows.length/nc));$('sr').style.setProperty('--c',nc);
-html('sr',rows.map((x,n)=>`<div class="li${x.k=='info'?' ro':''}" data-i=${x.i}><b>${n+1}</b><span>${esc(x.name)}</span><em class="r k-${x.c}">${esc(x.val)}</em></div>`).join(''))}
-$('st').onclick=e=>{const b=e.target.closest('button');if(b){stab=+b.dataset.i;drawS()}};
-$('sr').onclick=e=>{const r=e.target.closest('.li');if(!r)return;const x=row(+r.dataset.i);if(!x)return;
-if(x.k=='action')return setting(x.i);if(x.k=='radio')return go('r');if(x.k=='text')return textDlg(x);if(x.k=='list')return listDlg(x)};
-let dlgId=0;function openDlg(t,h,own){dlgId++;txt('dt',t);$('db').innerHTML=h;$('dc').hidden=!!own;$('dlg').hidden=false}
-function closeDlg(){$('dlg').hidden=true;$('db').onclick=null}
-function textDlg(x){const pw=x.i==28||x.i==39||x.i==46;inputDlg(x.name,{type:pw?'password':'text',ph:pw?'':x.val,note:x.i==39?'user tdeck; "-" goes back to the default password':''},v=>setting(x.i,v))}
-function listDlg(x){openDlg(x.name,'<div class=sm>loading...</div>');
-const fail=e=>{$('db').innerHTML='<div class=sm>'+esc(e.message)+'</div>'};
-if(x.i==12)js('/api/list?l=tz').then(d=>pick(d.rows.map(r=>`<span>${esc(r)}</span>`),d.cur,n=>get('/api/list?l=tz&pick='+n,AC))).catch(fail);
-if(x.i==32)js('/api/list?l=saved').then(d=>{pick([`<span>+ save this network (${esc(d.ssid)})</span>`,...d.rows.map(r=>`<span>${esc(r)}</span>`+ic('del'))],-1,n=>get('/api/list?l=saved&pick='+n,AC));
-const e=$('db'),pk0=e.onclick;e.onclick=ev=>{const r=ev.target.closest('.li');if(r&&ev.target.closest('[data-a=del]')){closeDlg();return act('wdel&i='+(r.dataset.n-1))}pk0(ev)}}).catch(fail);
-if(x.i==25){$('db').innerHTML='<div class=sm>scanning...</div>';const my=dlgId;get('/api/list?l=wifi&scan=1',AC).then(()=>setTimeout(()=>wifi(my),2500)).catch(fail)}}
-function pick(rows,cur,fn){const e=$('db');e.innerHTML=rows.length?rows.map((r,i)=>`<div class="li${i==cur?' sel':''}" data-n=${i}>${r}</div>`).join(''):'<div class=sm>nothing found</div>';
-e.onclick=ev=>{const r=ev.target.closest('.li');if(!r)return;closeDlg();fn(+r.dataset.n).then(()=>setTimeout(()=>{loadS();poll()},300)).catch(er=>say(er.message))};
-if(cur>=0&&e.children[cur])e.children[cur].scrollIntoView({block:'center'})}
-function wifi(my){if($('dlg').hidden||dlgId!=my)return;js('/api/list?l=wifi').then(d=>{if(dlgId!=my)return;if(d.state==-1)return setTimeout(()=>wifi(my),1500);if(d.state==-2){$('db').innerHTML='<div class=sm>scan failed</div>';return}
-pick(d.rows.map(x=>`<span>${esc(x.n)}</span><em class="r sm">${x.rssi} dBm ${x.lock?'lock':'open'}</em>`),-1,n=>{const w=d.rows[n];if(w&&w.lock){setTimeout(()=>pwDlg(n,w.n),50);return Promise.resolve()}return get('/api/list?l=wifi&pick='+n,AC)})}).catch(()=>{})}
-// A protected network: its password first, then name and password in one request (the T-Deck joins at once).
-function pwDlg(n,name){inputDlg('Password of '+name,{btn:'Join',note:'The T-Deck joins this network: this page may need its new address.'},v=>{
-get('/api/list?l=wifi&pick='+n,{method:'POST',headers:{'X-TDeck':'1','Content-Type':'application/x-www-form-urlencoded'},body:'pass='+encodeURIComponent(v)}).then(()=>{say('Wi-Fi: '+name);setTimeout(()=>{loadS();poll()},300)}).catch(e=>say(e.message))})}
-function setting(i,t){get('/api/setting?item='+i,t==null?AC:{method:'POST',headers:{'X-TDeck':'1','Content-Type':'application/x-www-form-urlencoded'},body:'text='+encodeURIComponent(t)}).then(r=>r.text()).then(x=>{x=x.trim();if(x=='SHINFO')shInfo();else if(x&&x!='OK')say(x);setTimeout(()=>{loadS();poll()},300)}).catch(e=>say(e.message))}
-function shInfo(){openDlg('SondeHub','<p>SondeHub has yet to authorize this app.</p><p>Help by sending your data: the frames are kept in <a href=# onclick="shFiles();return false">sondehub</a> on the SD card.</p><p><a class=btn target=_blank rel=noopener href="'+SHDOC+'">How to send them</a></p>')}
-function shFiles(){closeDlg();dir=SDD+'/sondehub';go('f')}
-const IC={dl:'<path d="M12 3v12m-5-5 5 5 5-5M5 20h14"/>',ren:'<path d="M4 20h4L19 9l-4-4L4 16zM14 6l4 4"/>',
-del:'<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/>'},TIP={dl:'Download',ren:'Rename',del:'Delete'};
-const ic=k=>`<button class=ib title=${TIP[k]} aria-label=${TIP[k]} data-a=${k}><svg viewBox="0 0 24 24">${IC[k]}</svg></button>`;
-const kb=z=>(z=+z)>=1048576?(z/1048576).toFixed(1)+' MB':(z/1024).toFixed(1)+' KB';
-const upDir=d=>d.slice(0,d.lastIndexOf('/'))||'/';
-function ls(d){dir=d;txt('fpath',d);txt('fdd',d);get('/files?dir='+encodeURIComponent(d)).then(r=>r.text()).then(t=>{
-const more=t.includes('\tmore'),rows=t.split('\n').filter(x=>x&&x!='\tmore').map(x=>{const[n,z]=x.split('\t');return{n,z,isd:z=='-'}}).filter(x=>!(d=='/'&&x.isd&&x.n.toLowerCase()=='maps')).sort((a,b)=>(b.isd-a.isd)||a.n.localeCompare(b.n));
-let h=d!='/'?`<div class=li data-d="${esc(upDir(d))}"><b>..</b><span class=sm>up one folder</span></div>`:'';
-rows.forEach(x=>{const p=(d=='/'?'':d)+'/'+x.n,a=`data-p="${esc(p)}" data-n="${esc(x.n)}"`;h+=x.isd?`<div class=li data-d="${esc(p)}" ${a}><b>&#9656;</b><span>${esc(x.n)}/</span><em class="r sm">folder</em>${ic('ren')}${ic('del')}</div>`
-:`<div class="li ro" ${a}><b>&#8226;</b><span>${esc(x.n)}</span><em class="r sm">${kb(x.z)}</em>${ic('dl')}${ic('ren')}${ic('del')}</div>`});
-$('ft').innerHTML=(h||'<div class=sm>empty folder</div>')+(more?'<div class=sm>only the first 300 entries are shown</div>':'')}).catch(e=>say(e.message))}
-$('ft').onclick=e=>{const b=e.target.closest('.ib'),r=e.target.closest('.li');if(!r)return;if(!b){if(r.dataset.d)ls(r.dataset.d);return}
-const p=r.dataset.p,n=r.dataset.n,a=b.dataset.a;if(a=='dl'){const l=document.createElement('a');l.href='/dl?f='+encodeURIComponent(p);l.download=n;l.click()}
-if(a=='ren')renDlg(p,n);if(a=='del')delDlg(p,n,r.dataset.d!=null)};
-function renDlg(p,n){const e=inputDlg('Rename',{val:n,btn:'Rename',own:1},v=>{v=v.trim();if(v&&v!=n)fop('/rename?f='+encodeURIComponent(p)+'&to='+encodeURIComponent(v),'renamed: '+v)}),dot=n.lastIndexOf('.');
-e.setSelectionRange(0,dot>0?dot:n.length)}
-function delDlg(p,n,isd){openDlg('Delete',`<p>Delete ${isd?'the folder ':''}<b>${esc(n)}</b>?</p><p class=sm>It cannot be undone.${isd?' Only an empty folder can be deleted.':''}</p>
-<div class=btns><button class=pri onclick=closeDlg()>No</button><button id=eo>Yes, delete</button></div>`,1);$('eo').onclick=()=>{closeDlg();fop('/delete?f='+encodeURIComponent(p),'deleted: '+n)}}
-function fop(u,ok){get(u,AC).then(()=>{say(ok);ls(dir)}).catch(e=>{say(e.message);ls(dir)})}
-let upQ=[];function queue(l){upQ.push(...l);if(!busy)send(upQ)}
-$('fu').onchange=e=>{queue([...e.target.files]);e.target.value=''};
-const dz=$('fdrop');dz.ondragover=e=>{e.preventDefault();dz.classList.add('over')};dz.ondragleave=()=>dz.classList.remove('over');
-dz.ondrop=e=>{e.preventDefault();dz.classList.remove('over');queue([...e.dataTransfer.files])};
-function prog(v,t){$('fprog').hidden=false;$('fprog').firstChild.style.width=v*100+'%';$('fprog').lastChild.textContent=t}
-function send(l){if(!l.length){busy=0;return}busy=1;const x=l.shift(),fd=new FormData(),q=new XMLHttpRequest();fd.append('file',x,x.name);
-q.upload.onprogress=e=>{if(e.lengthComputable)prog(e.loaded/e.total,`${x.name}: ${kb(e.loaded)} of ${kb(e.total)}`)};
-q.onload=()=>{if(q.status==200){prog(1,`${x.name}: copied to ${dir}`);ls(dir);send(l)}else{busy=0;prog(0,`${x.name}: ${q.responseText.trim()||'error '+q.status}`)}};
-q.onerror=()=>{busy=0;prog(0,`${x.name}: connection lost`)};prog(0,`${x.name}: starting...`);q.open('POST','/upload?dir='+encodeURIComponent(dir));q.setRequestHeader('X-TDeck','1');q.send(fd)}
-let mapLoading=0;function mapOpen(){if(LM){LM.invalidateSize();return mapPoll()}if(window.L)return mapInit();if(mapLoading)return;mapLoading=1;txt('ml','loading the map...');
-const c=document.createElement('link');c.rel='stylesheet';c.href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';c.integrity='sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=';c.crossOrigin='';document.head.append(c);
-const s=document.createElement('script');s.src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';s.integrity='sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=';s.crossOrigin='';
-s.onload=mapInit;s.onerror=()=>(mapLoading=0,txt('ml','map not available: this phone or PC has no internet. Positions are on the Hunt page.'));document.head.append(s)}
-function mapInit(){txt('ml','');const g=S&&S.gps&&S.gps.fix;LM=L.map('map').setView(g?[S.gps.lat,S.gps.lon]:[41.9,12.5],g?11:5);
-L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; OpenStreetMap contributors'}).addTo(LM);
-mk.path=L.polyline([],{color:css('good'),weight:3}).addTo(LM);LM.on('dragstart',()=>{$('mf').checked=false});mapPoll()}
-function mapRecolor(){for(const k of ['me','so','pr','sh','sv'])if(mk[k]){LM.removeLayer(mk[k]);delete mk[k]}mk.path.setStyle({color:css('good')});if(mk.shp)mk.shp.setStyle({color:css('bad')});mapPoll()}
-$('mc').onclick=e=>{const b=e.target.closest('button');if(!b)return;mc=b.dataset.c;[...$('mc').children].forEach(x=>x.classList.toggle('sel',x==b));$('mf').checked=true;center(1)}
-function pt(k,ll,col,tip){if(!ll){if(mk[k]){LM.removeLayer(mk[k]);delete mk[k]}return}
-if(!mk[k])mk[k]=L.circleMarker(ll,{radius:8,color:css('bg'),weight:2,fillColor:css(col),fillOpacity:1}).bindTooltip(tip).addTo(LM);else mk[k].setLatLng(ll)}
-let shg=0;function mapPoll(){if(!LM||mBusy)return;mBusy=1;js(`/api/track?gen=${tg}&n=${tn}&shg=${shg}`).finally(()=>mBusy=0).then(d=>{if(d.from==0)mk.path.setLatLngs(d.p);else d.p.forEach(x=>mk.path.addLatLng(x));
-tg=d.gen;tn=d.from+d.p.length;if(!mk.shp)mk.shp=L.polyline([],{color:css('bad'),weight:2,dashArray:'6 6'}).addTo(LM);if(d.shpath)mk.shp.setLatLngs(d.shpath);else if(d.shgen==null)mk.shp.setLatLngs([]);shg=d.shgen||0;pt('me',d.me,'accent','me');pt('so',d.sonde,'good','sonde');
-pt('pr',d.pred,'pred','T-Deck landing prediction');pt('sh',d.shpred,'bad','SondeHub landing prediction');pt('sv',d.srvpred,'warn',esc(d.srvtag||'Server')+' landing prediction');sonPop(d.links);
-if(!fitDone&&(d.sonde||d.me)){fitDone=1;center(1)}else if($('mf').checked)center(0)})}
-// Click on the sonde: serial, height, links to SondeHub and radiosondy.info, navigation. Rebuilt only on change.
-function sonPop(l){const o=S&&S.sonde;if(!mk.so||!o||!o.have)return;
-const h=`<b>${esc(o.id)}</b> ${esc(o.model||'')}<br><span style=color:var(--dim)>${f(o.alt,0)} m, position ${o.age} s old</span><div class=btns>`+
-(l&&l.sh?`<a class=btn target=_blank rel=noopener href="https://sondehub.org/${encodeURIComponent(l.sh)}">SondeHub</a>`:'')+
-(l&&l.rs?`<a class=btn target=_blank rel=noopener href="https://radiosondy.info/sonde.php?sondenumber=${encodeURIComponent(l.rs)}">radiosondy.info</a>`:'')+nav(o.lat,o.lon)+'</div>';
-if(mk.so._ph===h)return;mk.so._ph=h;if(mk.so.getPopup())mk.so.setPopupContent(h);else mk.so.bindPopup(h,{maxWidth:400})}
-// Both: everything in view (moves only when something leaves it, unless asked); Me, Sonde: that point in the middle.
-function center(now){if(!LM)return;if(mc!='b'){const m=mk[mc];if(m)now?LM.setView(m.getLatLng(),Math.max(LM.getZoom(),13)):LM.panTo(m.getLatLng());return}
-const b=[];for(const k of ['me','so','pr','sh','sv'])if(mk[k])b.push(mk[k].getLatLng());mk.path.getLatLngs().forEach(x=>b.push(x));
-if(!now&&b.every(x=>LM.getBounds().contains(x)))return;
-if(b.length>1)LM.fitBounds(b,{padding:[30,30],maxZoom:15});else if(b.length)LM.setView(b[0],13)}
-addEventListener('resize',()=>{if(LM)LM.invalidateSize();if(SD&&tab=='s')drawS();if(tab=='g'){gT=0;gpsLoad()}if(tab=='r'&&lastScan)drawScan(lastScan)});
-addEventListener('keydown',e=>{if(e.key=='Escape'&&!$('dlg').hidden)closeDlg()});
-let t0='h';try{t0=localStorage.tdTab||'h'}catch(e){}go(TABS.includes(t0)?t0:'h');poll();setInterval(poll,2000);setInterval(bar,1000);
-</script>)HTML";
+// Settings, Files. The page is src/webui.html: tools/web_gz.py compresses it into WEB_UI_GZ at every build.
+
 
 // The page compressed (about 17 KB instead of 49), and not sent again while the browser has this version.
 static void webUiPage()
@@ -7149,11 +6884,7 @@ static void webI2c()
 {
     String out;
     if (web.hasArg("power")) {
-        digitalWrite(BOARD_POWERON, LOW);
-        delay(300);
-        digitalWrite(BOARD_POWERON, HIGH);
-        delay(300);
-        input_note_power_cycle();
+        powerCyclePeripherals();
         out += "peripherals switched off and on\n";
     }
     char b[64];
@@ -8138,13 +7869,7 @@ void setup()
     pinMode(BOARD_TOUCH_INT, INPUT);
     Wire.begin(BOARD_I2C_SDA, BOARD_I2C_SCL);
     Wire.setTimeOut(20); // ms: a device that does not answer must not stall the loop
-    if (esp_reset_reason() != ESP_RST_POWERON && !input_touch_answers()) {
-        digitalWrite(BOARD_POWERON, LOW);
-        delay(300);
-        digitalWrite(BOARD_POWERON, HIGH);
-        delay(300); // touch controller and keyboard start again
-        input_note_power_cycle();
-    }
+    if (esp_reset_reason() != ESP_RST_POWERON && !input_touch_answers()) powerCyclePeripherals();
     pinMode(BOARD_SDCARD_CS, OUTPUT);
     pinMode(RADIO_CS_PIN, OUTPUT);
     pinMode(BOARD_TFT_CS, OUTPUT);

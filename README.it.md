@@ -108,7 +108,7 @@ Se provi il firmware, puoi condividere risultati, segnalare problemi o proporre 
 > Il T-Deck standard, senza "Plus", non dispone di GPS integrato. Il firmware funziona anche su questo modello, ma la tua posizione non è disponibile.
 
 ## Installazione
-Scarica il firmware dalla pagina [Releases](https://github.com/N1k0droid/t-deck-sonde-tracker/releases). Le immagini beta hanno il nome `t-deck-sonde-tracker-v-<versione>-beta<n>.bin`, per esempio `t-deck-sonde-tracker-v-0.95-beta10.bin`. Le versioni 0.x sono beta; dalla 1.0.0 il nome diventa `t-deck-sonde-tracker-v-<versione>.bin`.
+Scarica il firmware dalla pagina [Releases](https://github.com/N1k0droid/t-deck-sonde-tracker/releases). Le immagini beta hanno il nome `t-deck-sonde-tracker-v-<versione>-beta<n>.bin`, per esempio `t-deck-sonde-tracker-v-0.96-beta2.bin`. Le versioni 0.x sono beta; dalla 1.0.0 il nome diventa `t-deck-sonde-tracker-v-<versione>.bin`.
 
 Il file è un'immagine flash completa, con bootloader, tabella delle partizioni e applicazione. Per l'installazione via USB, scrivila all'offset `0x0`.
 
@@ -136,7 +136,7 @@ Questo metodo scrive l'immagine completa e sostituisce Launcher, se presente.
 ### Metodo 3: da riga di comando (esptool)
 ```bash
 pip install esptool
-esptool --chip esp32s3 write-flash 0x0 t-deck-sonde-tracker-v-0.95-beta10.bin
+esptool --chip esp32s3 write-flash 0x0 t-deck-sonde-tracker-v-0.96-beta2.bin
 ```
 Sostituisci il nome di esempio con quello del file scaricato. Le versioni precedenti di esptool usano `esptool.py` e `write_flash` al posto di `esptool` e `write-flash`.
 
@@ -238,7 +238,7 @@ Durante la discesa, la riga in basso mostra il punto di atterraggio previsto e i
 ### Map (mappa)
 <img src="docs/img/map.png" width="320" align="right">
 
-La mappa mostra la tua posizione in blu, la sonda in rosso, la traccia del volo, la linea che vi unisce e il punto di atterraggio previsto. La croce magenta è la previsione del T-Deck; quella azzurra, con la traiettoria tratteggiata, è la previsione di SondeHub, disponibile solo con internet.
+La mappa mostra la tua posizione in blu, la sonda in rosso, la traccia del volo, la linea che va da te alla sonda (o al punto di atterraggio, se lo scegli con `n`) e il punto di atterraggio previsto. La croce magenta è la previsione del T-Deck; quella azzurra, con la traiettoria tratteggiata, è la previsione di SondeHub, disponibile solo con internet.
 - Lo zoom si regola con `i` e `o`, oppure toccando `+` e `−`.
 - Il tasto `c` centra la vista; il trackball la sposta.
 - Il pulsante QR in alto a sinistra, o il tasto `g`, mostra un codice QR: inquadralo con lo smartphone per avviare la navigazione verso la sonda o verso il punto di atterraggio.
@@ -259,7 +259,7 @@ La pagina ha quattro schede, selezionabili con un tocco o con i tasti 1–4:
 - Near: sonde in volo nelle ultime 3 ore entro 300 km; la distanza si cambia in Near radius (Settings > Network). La sonda che segui resta nell'elenco anche quando è più lontana. Quelle in discesa sono in arancione, quella seguita in verde. Un tocco su una sonda la imposta come bersaglio e sintonizza la radio sulla sua frequenza; un tocco sulla sonda già seguita interrompe l'inseguimento.
 - Landed: voli atterrati entro 400 km, distanza modificabile in Landed radius (Settings > Network), nelle ultime 3 ore, 12 ore, 24 ore o 7 giorni, con il punto di atterraggio. Dai dettagli di un volo puoi impostare quel punto come bersaglio.
 - Launches: lanci programmati dalle stazioni vicine, con l'atterraggio previsto. L'intervallo di tempo considerato dipende da Launch predictions (Settings > Network), 24 ore di default; i lanci vengono calcolati all'apertura della scheda.
-- Search: ricerca di una sonda per numero di serie, per esempio `X1422184`.
+- Search: ricerca di una sonda per numero di serie, per esempio `X1422184`. Per scrivere il seriale clicca o tocca il riquadro, oppure premi Enter; Esc annulla.
 <br clear="right">
 
 ### Scan (scansione)
@@ -302,7 +302,7 @@ Nella colonna dei valori, "set" indica una voce non ancora impostata, "change" u
 | | 3 | Wi-Fi name | — | nome della rete Wi-Fi, per esempio l'hotspot dello smartphone |
 | | 4 | Wi-Fi password | set | password della rete, salvata nel dispositivo senza cifratura |
 | | 5 | Internet via Wi-Fi | off | usa internet tramite la rete Wi-Fi configurata. Indica "online" solo mentre un server risponde davvero e "no internet" quando non risponde nessuno; dopo 3 minuti in questo stato il T-Deck si ricollega da solo |
-| | 6 | Wi-Fi power save | off | mette in pausa il Wi-Fi tra un beacon del router e il successivo. Riduce i consumi, ma con alcuni router il collegamento smette di funzionare. Con Hunting apps attivo il risparmio è sempre acceso, perché il Bluetooth lo richiede |
+| | 6 | Wi-Fi power save | off | mette in pausa il Wi-Fi tra un beacon del router e il successivo. Riduce i consumi, ma con alcuni router il collegamento smette di funzionare. Con Hunting apps attivo il risparmio è sempre acceso, perché il Bluetooth lo richiede, e la voce mostra "on (apps)" |
 | | 7 | Launch predictions | 24 h | intervallo in cui la scheda Launches cerca i lanci: 12 h, 24 h, 3, 5 o 7 giorni |
 | | 8 | Near radius | 300 km | distanza massima delle sonde nell'elenco Near: 25, 50, 100, 200, 300, 400 o 500 km. La sonda che segui resta nell'elenco anche quando è più lontana |
 | | 9 | Landed radius | 400 km | distanza massima dei voli nell'elenco Landed, con gli stessi valori di Near radius |
@@ -387,7 +387,7 @@ Il T-Deck può fare da ricevitore per le app di caccia già in uso, senza modifi
 - Bluetooth: il T-Deck compare come `MySondyGO-XXXX` e usa il protocollo MySondy GO 4.1. Funziona con MySondyGO, Hunter Tracker (come ricevitore MySondy) e TrovaLaSonda: cercalo tra i dispositivi Bluetooth dell'app. Dall'app si può cambiare la frequenza.
 - BT + Wi-Fi: in aggiunta, sulla rete Wi-Fi configurata, il T-Deck si comporta come un ricevitore TTGO rdz, con `http://<ip>/live.json` e la porta TCP 14570, per le app che lo supportano.
 
-Nella barra di stato compare `BT`: grigio in attesa, blu con un'app collegata. Con le app attive il Wi-Fi usa sempre il risparmio energetico, necessario per il Bluetooth, anche se Wi-Fi power save (Settings > Network) è spento.
+Nella barra di stato compare `BT`: grigio in attesa, blu con un'app collegata. Con le app attive il Wi-Fi usa sempre il risparmio energetico, necessario per il Bluetooth, anche se Wi-Fi power save (Settings > Network) è spento: in quel caso la voce mostra "on (apps)".
 
 > [!IMPORTANT]
 > Il collegamento con le app non invia nulla su internet, ma **le app possono inviare i dati a SondeHub autonomamente**: controlla le loro impostazioni.
@@ -603,7 +603,7 @@ Autore: **N1k0droid (IT9KVB)** — https://github.com/N1k0droid
 Il codice è stato scritto con l'aiuto di strumenti di programmazione assistita (coding agent), sotto la mia guida, e provato da me sul dispositivo reale.
 
 Grazie a:
-- [TFT_eSPI](https://github.com/Bodmer/TFT_eSPI), [PNGdec](https://github.com/bitbank2/PNGdec), [NimBLE-Arduino](https://github.com/h2zero/NimBLE-Arduino), [QRCode](https://github.com/ricmoo/QRCode);
+- [TFT_eSPI](https://github.com/Bodmer/TFT_eSPI), [PNGdec](https://github.com/bitbank2/PNGdec), [NimBLE-Arduino](https://github.com/h2zero/NimBLE-Arduino), [QRCode](https://github.com/ricmoo/QRCode), e [Leaflet](https://leafletjs.com) per la mappa della pagina web;
 - il protocollo MySondy GO e il progetto [rdz_ttgo_sonde](https://github.com/dl9rdz/rdz_ttgo_sonde), per la compatibilità con le app;
 - [rs1729/RS](https://github.com/rs1729/RS) per la documentazione del formato RS41;
 - [SondeHub](https://sondehub.org), [radiosondy.info](https://radiosondy.info) e [aprs.fi](https://aprs.fi) per i dati e le mappe che condividono;
@@ -613,3 +613,17 @@ Grazie a:
 Licenza: GNU GPL v3.0 o successiva (vedi [LICENSE](LICENSE)). Puoi usare, modificare e ridistribuire il codice, mantenendo la stessa licenza e citando l'origine.
 
 Ti piace T-Deck SondeTracker? Una ⭐ al repository e un follow aiutano il progetto a crescere.
+
+### Licenze di terze parti
+Il file `.bin` contiene anche codice di altri progetti, ciascuno con la sua licenza, che trovi nel rispettivo repository:
+
+| Progetto | Licenza |
+|---|---|
+| [Arduino core per ESP32](https://github.com/espressif/arduino-esp32) | LGPL-2.1 |
+| [ESP-IDF](https://github.com/espressif/esp-idf) (Espressif) | Apache-2.0 |
+| [TFT_eSPI](https://github.com/Bodmer/TFT_eSPI) (Bodmer) | FreeBSD, con parti MIT e BSD da Adafruit |
+| [PNGdec](https://github.com/bitbank2/PNGdec) (BitBank Software) | Apache-2.0 |
+| [NimBLE-Arduino](https://github.com/h2zero/NimBLE-Arduino) (h2zero) | Apache-2.0 |
+| [QRCode](https://github.com/ricmoo/QRCode) (Richard Moore) | MIT |
+
+La pagina web carica [Leaflet](https://leafletjs.com) (BSD-2-Clause) nel browser; non è contenuto nel firmware.

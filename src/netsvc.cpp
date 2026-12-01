@@ -160,12 +160,13 @@ static void task(void *)
             lastSondes = now;
             nearRadius = r.nearRadiusM;
             static ShSonde tmp[NET_MAX_SONDES];
-            // The radius set for the Near list, widened to reach the followed sonde; the list then keeps only
-            // the sondes within the radius, and the followed one. Distances from the rounded point SondeHub uses.
+            // The radius set for the Near list, widened (from the rounded point SondeHub uses) to reach the
+            // followed sonde; the list then keeps only the sondes within the radius of the point the distances on
+            // screen are measured from, and the followed one.
             double qLat = round(r.lat * 10) / 10, qLon = round(r.lon * 10) / 10;
             long qM = sh_near_query_m(qLat, qLon, r.nearRadiusM, r.follow[0] && r.haveFollowPos, r.followLat, r.followLon);
             int code, n = fetchSondes(body, r.lat, r.lon, qM, SONDES_LAST_S, tmp, NET_MAX_SONDES, &code);
-            if (n > 0) n = sh_near_filter(tmp, n, qLat, qLon, r.nearRadiusM, r.follow);
+            if (n > 0) n = sh_near_filter(tmp, n, r.lat, r.lon, r.nearRadiusM, r.follow);
             publishBegin(code, NET_Q_SONDES);
             if (n >= 0) {
                 memcpy(resp->sondes, tmp, sizeof(ShSonde) * n);
@@ -212,6 +213,8 @@ static void task(void *)
             landedRadius = r.landedRadiusM;
             static ShSonde tmp[NET_MAX_LANDED];
             int code, n = fetchSondes(body, r.lat, r.lon, r.landedRadiusM, r.landedLast, tmp, NET_MAX_LANDED, &code);
+            // SondeHub measures from its rounded point: flights a few km beyond the radius are dropped here.
+            if (n > 0) n = sh_near_filter(tmp, n, r.lat, r.lon, r.landedRadiusM, nullptr);
             publishBegin(code, NET_Q_LANDED);
             if (n >= 0) {
                 memcpy(resp->landed, tmp, sizeof(ShSonde) * n);
