@@ -7,6 +7,7 @@
 Import("env")
 import os
 import re
+import shutil
 
 # Merged image (bootloader + partitions + boot_app0 + app) for Launcher / web flasher.
 
@@ -53,6 +54,12 @@ def merge_bin(source, target, env):
     ]
     env.Execute(" ".join('"%s"' % c for c in cmd))
     print("Merged image: " + out)
+    # Launcher's online catalog downloads releases/latest/download/t-deck-sonde-tracker.bin: every public
+    # release carries the same image under this fixed name too (only for the release, never for the SD)
+    if name == "t-deck-sonde-tracker" and not RELEASE_NAME.endswith("-test"):
+        fixed = os.path.join(out_dir, name + ".bin")
+        shutil.copyfile(out, fixed)
+        print("Copy for Launcher: " + fixed)
 
 
 env.AddPostAction("$BUILD_DIR/firmware.bin", merge_bin)
