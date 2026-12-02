@@ -607,7 +607,8 @@ Il codice è stato scritto con l'aiuto di strumenti di programmazione assistita 
 
 Grazie a:
 - [TFT_eSPI](https://github.com/Bodmer/TFT_eSPI), [PNGdec](https://github.com/bitbank2/PNGdec), [NimBLE-Arduino](https://github.com/h2zero/NimBLE-Arduino), [QRCode](https://github.com/ricmoo/QRCode), e [Leaflet](https://leafletjs.com) per la mappa della pagina web;
-- il protocollo MySondy GO e il progetto [rdz_ttgo_sonde](https://github.com/dl9rdz/rdz_ttgo_sonde), per la compatibilità con le app;
+- Mirko Dalmonte (IZ4PNN), autore di [MySondyGO](https://mysondy.altervista.org/mysondygo.php), per il protocollo MySondy GO e l'app;
+- il progetto [rdz_ttgo_sonde](https://github.com/dl9rdz/rdz_ttgo_sonde), per la compatibilità con le app che supportano i ricevitori TTGO rdz;
 - [rs1729/RS](https://github.com/rs1729/RS) per la documentazione del formato RS41;
 - [SondeHub](https://sondehub.org), [radiosondy.info](https://radiosondy.info) e [aprs.fi](https://aprs.fi) per i dati e le mappe che condividono;
 - [Launcher](https://github.com/bmorcelli/Launcher) di bmorcelli ed [ESP Web Tool](https://github.com/spacehuhntech/espwebtool) di Spacehuhn, per gli strumenti che permettono e facilitano l'installazione del firmware;
