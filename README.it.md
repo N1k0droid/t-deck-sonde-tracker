@@ -352,13 +352,16 @@ Il T-Deck legge la mappa dalla SD, suddivisa in tessere PNG da 256 pixel nella c
 
 Dove manca una tessera, il T-Deck ingrandisce quella del livello di zoom inferiore. Conviene quindi preparare una mappa a strati, con poco dettaglio sulle aree ampie e il massimo dettaglio solo nella zona di caccia.
 
+### Mappe pronte
+Ho preparato due mappe pronte, nella [release Maps](https://github.com/N1k0droid/t-deck-sonde-tracker/releases/tag/maps-2026-12): tutto il mondo fino allo zoom 6 (circa 9 MB, una buona prima prova) e l'Italia fino allo zoom 12 (149 MB, con le strade principali). Scaricane una, estraila e copia la cartella `maps` nella radice della SD. Per gli sterrati nella tua zona di caccia puoi aggiungere dettaglio con lo script qui sotto.
+
 ### Requisiti
 - Docker in esecuzione (Docker Desktop su Windows o Mac).
 - Python 3 e, consigliato, Pillow (`pip install pillow`).
 - Circa 10 GB liberi durante la preparazione, per una nazione come l'Italia.
 
 ### Procedura
-1. Copia `tools/mappack/sicilia.json` con un nuovo nome e adattalo alla tua zona:
+1. Parti da uno degli esempi in `tools/mappack`: `world.json` (tutto il mondo, senza strade, zoom 0–6), `europe.json` (Europa fino allo zoom 7), `italia.json` (Italia fino allo zoom 12) o `sicilia.json` (Italia più Sicilia fino allo zoom 14). Copialo con un nuovo nome e adattalo alla tua zona:
    - in `sources` indica il nome dell'estratto [Geofabrik](https://download.geofabrik.de) della tua nazione, per esempio `italy`, `germany` o `france`;
    - in `layers` indica, per ogni strato, il riquadro `[sud, ovest, nord, est]` in gradi e i livelli di zoom. Per esempio: mondo 0–2, continente 3–7, nazione 8–11, regione 12–14.
 2. Verifica quante tessere verranno generate:
@@ -369,7 +372,7 @@ Dove manca una tessera, il T-Deck ingrandisce quella del livello di zoom inferio
    ```bash
    python tools/mappack/make_maps.py tools/mappack/mia_zona.json
    ```
-4. Copia la cartella generata, `mapwork/maps`, nella radice della SD con il nome `maps`: devono essere presenti `/maps/0`, `/maps/1` e così via. Poi riavvia il T-Deck.
+4. Copia la cartella generata (quella indicata in `output`, per esempio `mapwork/maps`) nella radice della SD con il nome `maps`: devono essere presenti `/maps/0`, `/maps/1` e così via. Poi riavvia il T-Deck.
 
 Come riferimento, l'esempio della Sicilia (mondo, Europa, Italia e Sicilia fino allo zoom 14) produce circa 30.000 tessere, per un totale di 130 MB.
 

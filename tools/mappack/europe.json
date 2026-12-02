@@ -1,0 +1,11 @@
+{
+  "workdir": "mapwork",
+  "output": "mapwork/maps-europe",
+  "sources": {
+    "world": { "area": "monaco", "bounds": "world", "maxzoom": 7, "args": ["--exclude_layers=place"] }
+  },
+  "layers": [
+    { "name": "europe", "source": "world", "bbox": [34, -25, 72, 45],    "zoom": [3, 7] },
+    { "name": "world",  "source": "world", "bbox": [-85, -180, 85, 180], "zoom": [0, 2] }
+  ]
+}

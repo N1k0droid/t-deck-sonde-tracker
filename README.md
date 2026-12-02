@@ -352,13 +352,16 @@ The T-Deck reads the map from the SD card, split into 256-pixel PNG tiles in the
 
 Where a tile is missing, the T-Deck enlarges the one from the lower zoom level. It is therefore best to prepare a layered map, with little detail over large areas and full detail only in your hunting area.
 
+### Ready-made maps
+I have prepared two ready-made maps, in the [Maps release](https://github.com/N1k0droid/t-deck-sonde-tracker/releases/tag/maps-2026-12): the whole world up to zoom 6 (about 9 MB, a good first test) and Italy up to zoom 12 (149 MB, with the main roads). Download one, extract it and copy the `maps` folder to the root of the SD card. For dirt tracks in your hunting area you can add more detail with the script below.
+
 ### Requirements
 - Docker running (Docker Desktop on Windows or Mac).
 - Python 3 and, recommended, Pillow (`pip install pillow`).
 - About 10 GB free during the preparation, for a country like Italy.
 
 ### Steps
-1. Copy `tools/mappack/sicilia.json` under a new name and adapt it to your area:
+1. Start from one of the examples in `tools/mappack`: `world.json` (whole world, no roads, zoom 0–6), `europe.json` (Europe up to zoom 7), `italia.json` (Italy up to zoom 12) or `sicilia.json` (Italy plus Sicily up to zoom 14). Copy it under a new name and adapt it to your area:
    - in `sources` give the name of your country's [Geofabrik](https://download.geofabrik.de) extract, for example `italy`, `germany` or `france`;
    - in `layers` give, for each layer, the box `[south, west, north, east]` in degrees and the zoom levels. For example: world 0–2, continent 3–7, country 8–11, region 12–14.
 2. Check how many tiles will be generated:
@@ -369,7 +372,7 @@ Where a tile is missing, the T-Deck enlarges the one from the lower zoom level. 
    ```bash
    python tools/mappack/make_maps.py tools/mappack/my_area.json
    ```
-4. Copy the generated folder, `mapwork/maps`, to the root of the SD card with the name `maps`: `/maps/0`, `/maps/1` and so on must be present. Then restart the T-Deck.
+4. Copy the generated folder (the one named in `output`, for example `mapwork/maps`) to the root of the SD card with the name `maps`: `/maps/0`, `/maps/1` and so on must be present. Then restart the T-Deck.
 
 For reference, the Sicily example (world, Europe, Italy and Sicily up to zoom 14) produces about 30,000 tiles, 130 MB in total.
 
