@@ -117,6 +117,13 @@ Il file è un'immagine flash completa, con bootloader, tabella delle partizioni 
 
 Se Launcher non è già presente, installalo una prima volta tramite [Launcher Flasher](https://bmorcelli.github.io/Launcher/) con Chrome o Edge, seguendo le istruzioni della pagina.
 
+**Dal catalogo online (Wi-Fi).** SondeTracker è nel catalogo online di Launcher:
+1. Avvia Launcher, apri il menu OTA e collegati a una rete Wi-Fi se richiesto.
+2. Cerca T-Deck SondeTracker nell'elenco e selezionalo.
+3. Scegli se installarlo subito o scaricarlo sulla SD, per installarlo in seguito da SD.
+4. Al termine, il T-Deck si riavvia con SondeTracker.
+
+**Dalla SD.**
 1. Copia il file `.bin` nella cartella `downloads` della SD, creandola se necessario. Una volta installato SondeTracker, potrai trasferire le immagini successive dal browser senza estrarre la scheda: vedi la pagina Files in ["Interfaccia web"](#interfaccia-web).
 2. Inserisci la SD e avvia Launcher.
 3. Seleziona SD, scegli `t-deck-sonde-tracker-v-….bin` e conferma l'installazione.
