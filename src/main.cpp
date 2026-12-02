@@ -54,6 +54,7 @@
 #include "rdz_link.h"
 #include "input.h"
 #include "ubx.h"
+#include "gpsbaud.h"
 #include "netsvc.h"
 #include "strout.h"
 #include <esp_system.h>
@@ -67,7 +68,7 @@
 #define FW_VERSION "0.96"
 // Build number of the beta: a new one for every firmware handed out, never two files with the same name
 // (user's rule, 24/11/2026). 0 = none (from 1.0.0). Shown everywhere as FW_NAME, e.g. "0.93-beta2".
-#define FW_BETA 2
+#define FW_BETA 3
 #define FW_STR2(x) #x
 #define FW_STR(x) FW_STR2(x)
 #if FW_BETA > 0
@@ -146,7 +147,6 @@ static char logPath[48] = SD_DIR_PUBLIC "/log.txt", rawPath[48] = SD_DIR_PUBLIC 
 #define AUTO_INVERT_MS 4000
 #define AUTO_ROTATE_MS 2500 // per decoder and polarity while AUTO rotates: frames come every second (bench: 1-2 s to the first one)
 #define GPS_FIX_MAX_AGE_MS 5000
-#define GPS_BAUD_RETRY_MS 3000
 #define LOST_SIGNAL_MS 30000
 #define TRK_MAX 600
 #define TRK_INTERVAL_MS 5000
@@ -391,12 +391,16 @@ struct SondeTrack {
     uint32_t unixT = 0;    // sonde GPS time of this position, 0 = unknown
 } track;
 
-// Onboard GPS: u-blox M10Q at 38400 or L76K at 9600 depending on the batch.
+// Onboard GPS: u-blox M10Q (38400) or L76K (9600) depending on the batch; another firmware may have
+// left it at another speed (gpsbaud.h).
 static NmeaParser nmea;
 static uint32_t gpsBaud = 38400;
+static GpsBaudSearch gpsSearch;
+static GpsModel gpsModel = GPS_MODEL_UNKNOWN;
+static uint32_t gpsFoundBaud = 0; // speed it had when found in this start, before we switched it
+static int32_t gpsSavedBaud = -1; // u-blox speed saved in BBR/Flash: 0 none, -1 unknown
+static bool gpsAutoReset = false; // sent once per start, when the GPS is not heard at any speed
 static bool gpsSeen = false;
-static uint32_t gpsLastGoodMs = 0;
-static uint32_t gpsLastSwitchMs = 0;
 static uint32_t gpsFixMs = 0;
 static uint32_t gpsUtc = 0, gpsUtcMs = 0; // last UTC from the GPS and when it arrived
 enum Screen : uint8_t {
@@ -1236,17 +1240,201 @@ static void updateOwnHeading();
 
 static void gpsUbxFrame(const uint8_t *f, size_t n);
 static UbxReader ubxIn; // UBX frames mixed with the NMEA output (navigation database dump)
+static CasicReader casicIn;
+
+// After the GPS is heard: which model (ID), then the u-blox speed saved in BBR and in Flash.
+enum : uint8_t { GPS_ST_SEARCH, GPS_ST_ID, GPS_ST_BBR, GPS_ST_FLASH, GPS_ST_READY };
+#define GPS_ASK_MS 1000
+#define GPS_ASK_TRIES 3
+static uint8_t gpsStep = GPS_ST_SEARCH, gpsTries = 0;
+static uint32_t gpsAskMs = 0;
+static int32_t gpsBbrBaud = -1, gpsFlashBaud = -1; // 0 none saved, -1 no answer
+static bool gpsForceTried = false;
+
+static void gpsSetBaud(uint32_t b)
+{
+    Serial1.flush();
+    gpsBaud = b;
+    Serial1.updateBaudRate(b);
+}
+
+static void gpsLog(const char *fmt, ...)
+{
+    char b[112] = "# gps ";
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(b + 6, sizeof(b) - 6, fmt, ap);
+    va_end(ap);
+    logLine(logPath, b);
+}
+
+static bool gpsUblox() { return gpsModel == GPS_MODEL_UBLOX && gpsStep == GPS_ST_READY && gpsSearch.found(); }
+
+static void gpsSendProbes()
+{
+    uint8_t m[UBX_MON_VER_POLL_LEN + CASIC_POLL_LEN];
+    size_t n = ubx_mon_ver_poll(m);
+    n += casic_poll(m + n, 0x06, 0x00);
+    Serial1.write(m, n);
+}
+
+static void gpsSaveFirstBaud(uint32_t b)
+{
+    prefs.begin("rs41gps", false);
+    if (prefs.getUInt("bd", 0) != b) prefs.putUInt("bd", b);
+    prefs.end();
+}
+
+// Back to the factory speed of the model, in the GPS RAM only: lost at power-off, other firmware unaffected.
+static void gpsForceFactory(uint32_t now)
+{
+    uint32_t fb = gps_factory_baud(gpsModel);
+    if (!fb || gpsBaud == fb || gpsForceTried) return;
+    gpsForceTried = true;
+    if (gpsModel == GPS_MODEL_UBLOX) {
+        uint8_t m[UBX_VALSET_UART_LEN];
+        Serial1.write(m, ubx_valset_uart_ram(m, fb));
+    } else {
+        char c[24];
+        Serial1.write((const uint8_t *)c, nmea_cmd(c, sizeof(c), "PCAS01,1"));
+    }
+    gpsLog("set to %lu baud until power-off", (unsigned long)fb);
+    gpsSetBaud(fb);
+    gpsSearch.use(fb, now);
+}
+
+static void gpsReady(uint32_t now)
+{
+    gpsStep = GPS_ST_READY;
+    gpsSavedBaud = gpsBbrBaud > 0                         ? gpsBbrBaud
+                   : gpsFlashBaud > 0                     ? gpsFlashBaud
+                   : gpsBbrBaud == 0 && gpsFlashBaud == 0 ? 0
+                                                          : -1;
+    if (gpsModel == GPS_MODEL_UBLOX)
+        gpsLog("u-blox at %lu baud, saved: BBR %ld Flash %ld", (unsigned long)gpsFoundBaud, (long)gpsBbrBaud,
+               (long)gpsFlashBaud);
+    gpsSaveFirstBaud(gpsSavedBaud > 0 ? (uint32_t)gpsSavedBaud : gpsFoundBaud);
+    gpsForceFactory(now);
+}
+
+static void gpsNextStep(uint8_t step)
+{
+    gpsStep = step;
+    gpsTries = 0;
+    gpsAskMs = 0;
+}
+
+static void gpsUbxAnswer(const uint8_t *f, size_t n, uint32_t now)
+{
+    if (gpsStep == GPS_ST_ID) {
+        gpsModel = GPS_MODEL_UBLOX;
+        if (f[2] == 0x0A && f[3] == 0x04 && n >= 8 + 40) gpsLog("u-blox sw %.30s hw %.10s", f + 6, f + 36);
+        return gpsNextStep(GPS_ST_BBR);
+    }
+    if (gpsStep != GPS_ST_BBR && gpsStep != GPS_ST_FLASH) return;
+    bool nak = f[2] == 0x05 && f[3] == 0x00 && n >= 10 && f[6] == 0x06 && f[7] == 0x8B;
+    bool ans = f[2] == 0x06 && f[3] == 0x8B;
+    if (!nak && !ans) return;
+    uint8_t layer;
+    uint32_t b = 0;
+    if (ans && !ubx_valget_baud_parse(f, n, &layer, &b)) b = 0;
+    if (gpsStep == GPS_ST_BBR) {
+        gpsBbrBaud = (int32_t)b;
+        return gpsNextStep(GPS_ST_FLASH);
+    }
+    gpsFlashBaud = (int32_t)b;
+    gpsReady(now);
+}
+
+static void gpsCasicAnswer(const uint8_t *f, size_t n, uint32_t now)
+{
+    uint32_t b;
+    if (casic_prt_baud(f, n, &b)) gpsLog("L76K port at %lu baud", (unsigned long)b);
+    if (gpsStep != GPS_ST_ID) return;
+    gpsModel = GPS_MODEL_L76K;
+    gpsLog("L76K at %lu baud", (unsigned long)gpsFoundBaud);
+    gpsReady(now);
+}
+
+// A question with no answer: ask again, then go on without it.
+static void gpsAskPoll(uint32_t now)
+{
+    if (gpsStep == GPS_ST_SEARCH || gpsStep == GPS_ST_READY || !gpsSearch.found()) return;
+    if (gpsAskMs && now - gpsAskMs < GPS_ASK_MS) return;
+    if (gpsTries < GPS_ASK_TRIES) {
+        gpsTries++;
+        gpsAskMs = now ? now : 1;
+        if (gpsStep == GPS_ST_ID) return gpsSendProbes();
+        uint8_t m[UBX_VALGET_BAUD_LEN];
+        Serial1.write(m, ubx_valget_baud(m, gpsStep == GPS_ST_BBR ? 1 : 2));
+        return;
+    }
+    if (gpsStep == GPS_ST_BBR) return gpsNextStep(GPS_ST_FLASH);
+    if (gpsStep == GPS_ST_ID) {
+        gpsModel = gpsBaud == 38400 ? GPS_MODEL_UBLOX : gpsBaud == 9600 ? GPS_MODEL_L76K : GPS_MODEL_UNKNOWN;
+        gpsLog("no answer at %lu baud, model guessed: %s", (unsigned long)gpsBaud, gps_model_name(gpsModel));
+    }
+    gpsReady(now);
+}
+
+static void gpsHeard(uint32_t now)
+{
+    if (!gpsSearch.heard(now)) return;
+    if (gpsModel == GPS_MODEL_UNKNOWN && gpsStep == GPS_ST_SEARCH) {
+        gpsFoundBaud = gpsBaud;
+        gpsLog("heard at %lu baud", (unsigned long)gpsBaud);
+        return gpsNextStep(GPS_ST_ID);
+    }
+    if (gpsStep == GPS_ST_READY) gpsForceFactory(now);
+}
+
+static void gpsSendReset()
+{
+    uint8_t m[UBX_CFG_FACTORY_LEN];
+    Serial1.write(m, ubx_cfg_factory(m));
+    char c[24];
+    Serial1.write((const uint8_t *)c, nmea_cmd(c, sizeof(c), "PCAS10,3"));
+}
+
+// Factory settings: saved speed and configuration erased. Not heard: sent blind at every speed.
+static void gpsFactoryReset(const char *why)
+{
+    if (gpsSearch.found()) gpsSendReset();
+    else
+        for (int i = 0; i < GPS_BAUD_N; i++) {
+            gpsSetBaud(GPS_BAUDS[i]);
+            gpsSendReset();
+        }
+    gpsLog("factory reset (%s)", why);
+    uint32_t first = gpsModel == GPS_MODEL_L76K ? 9600 : 38400;
+    gpsSaveFirstBaud(first);
+    gpsModel = GPS_MODEL_UNKNOWN;
+    gpsFoundBaud = 0;
+    gpsSavedBaud = gpsBbrBaud = gpsFlashBaud = -1;
+    gpsForceTried = false;
+    gpsNextStep(GPS_ST_SEARCH);
+    gpsSearch.begin(first, millis());
+    gpsSetBaud(gpsSearch.baud());
+    gpsSeen = false;
+}
 
 static void pollGps()
 {
     uint32_t now = millis();
     bool gotSentence = false;
     while (Serial1.available()) {
-        char c = (char)Serial1.read();
-        if (ubxIn.feed((uint8_t)c)) gpsUbxFrame(ubxIn.frame(), ubxIn.len());
-        if (nmea.feed(c)) {
-            gpsSeen = true;
-            gpsLastGoodMs = now;
+        uint8_t c = (uint8_t)Serial1.read();
+        if (ubxIn.feed(c)) {
+            gpsHeard(now);
+            gpsUbxAnswer(ubxIn.frame(), ubxIn.len(), now);
+            gpsUbxFrame(ubxIn.frame(), ubxIn.len());
+        }
+        if (casicIn.feed(c)) {
+            gpsHeard(now);
+            gpsCasicAnswer(casicIn.frame(), casicIn.len(), now);
+        }
+        if (nmea.feed((char)c)) {
+            gpsHeard(now);
             if (nmea.fix.valid) gpsFixMs = now;
             if (nmea.fix.utc && nmea.fix.utc != gpsUtc) {
                 gpsUtc = nmea.fix.utc;
@@ -1256,12 +1444,21 @@ static void pollGps()
         }
     }
     if (gotSentence) updateOwnHeading();
-    if (now - gpsLastGoodMs > GPS_BAUD_RETRY_MS && now - gpsLastSwitchMs > GPS_BAUD_RETRY_MS) {
-        gpsBaud = gpsBaud == 38400 ? 9600 : 38400;
-        Serial1.updateBaudRate(gpsBaud);
-        gpsLastSwitchMs = now;
-        gpsSeen = false;
+    gpsAskPoll(now);
+    if (gpsSearch.tick(now)) {
+        if (gpsStep != GPS_ST_READY) {
+            gpsModel = GPS_MODEL_UNKNOWN;
+            gpsNextStep(GPS_ST_SEARCH);
+        }
+        gpsSetBaud(gpsSearch.baud());
+        gpsSendProbes();
     }
+    if (!gpsSearch.found() && gpsSearch.rounds() >= 2 && !gpsAutoReset) {
+        gpsAutoReset = true;
+        gpsLog("not heard at any speed");
+        gpsFactoryReset("automatic");
+    }
+    gpsSeen = gpsSearch.found();
 }
 
 static uint32_t fixGoodSince = 0; // start of the current good GPS fix, 0 = none
@@ -1359,7 +1556,7 @@ static void gpsUbxFrame(const uint8_t *f, size_t n)
 static void gpsdbPoll()
 {
     uint32_t now = millis();
-    if (!sdOk || gpsBaud != 38400) return;
+    if (!sdOk || !gpsUblox()) return;
     // Restore once, as soon as the receiver talks: the file is read into PSRAM, then sent a little at
     // each loop (38400 baud is about 4 KB/s: sending it in one go held the loop for ~2 s).
     static size_t restoreLen = 0, restorePos = 0;
@@ -1437,7 +1634,7 @@ static void gpsAidPoll()
             myPosSaveMs = now;
         }
     }
-    if (aidSent || firstFixMs || gpsBaud != 38400 || !gpsSeen || now < 3000) return;
+    if (aidSent || firstFixMs || !gpsUblox() || now < 3000) return;
     uint32_t t = 0;
     uint16_t tacc = 0;
     const char *tsrc = "";
@@ -1611,15 +1808,17 @@ static void cardText(int x, int y, int w, uint8_t font, uint16_t color, const ch
 // ---- A Yes / No question over any page. No is chosen until the user moves to Yes: Enter or a tap
 // outside the buttons answer No, y / n answer at once. ----
 enum { ASK_NONE, ASK_SAVE_PRESET, ASK_DELETE_PRESET, ASK_UPLOAD_SH, ASK_UPLOAD_APRS, ASK_SAVE_WIFI, ASK_DELETE_WIFI,
-       ASK_UPLOAD_APRSFI, ASK_SCAN_FOUND, ASK_UPLOAD_PS };
+       ASK_UPLOAD_APRSFI, ASK_SCAN_FOUND, ASK_UPLOAD_PS, ASK_GPS_RESET };
 static uint8_t askKind = ASK_NONE;
 static bool askYes = false; // the button in focus
-static char askLine1[48] = "", askLine2[48] = "";
+static char askLine1[48] = "", askLine2[160] = ""; // line 2 may hold several lines ('\n')
+static uint8_t askExtra = 0;                           // lines of line 2 after the first
 #define ASK_X 20
 #define ASK_Y 64
 #define ASK_W 280
-#define ASK_H 104
-#define ASK_BTN_Y (ASK_Y + 62)
+#define ASK_LINE_H 16
+#define ASK_H (104 + ASK_LINE_H * askExtra)
+#define ASK_BTN_Y (ASK_Y + 62 + ASK_LINE_H * askExtra)
 #define ASK_BTN_W 100
 #define ASK_BTN_H 30
 #define ASK_YES_X (ASK_X + 28)
@@ -1631,6 +1830,8 @@ static void askOpen(uint8_t kind, const char *line1, const char *line2)
     askYes = false;
     snprintf(askLine1, sizeof(askLine1), "%s", line1);
     snprintf(askLine2, sizeof(askLine2), "%s", line2);
+    askExtra = 0;
+    for (const char *s = askLine2; *s; s++) askExtra += *s == '\n';
 }
 
 static void drawAsk()
@@ -1642,7 +1843,13 @@ static void drawAsk()
     gfx.setTextColor(UI_TEXT, UI_PANEL);
     gfx.drawString(askLine1, ASK_X + ASK_W / 2, ASK_Y + 10, 2);
     gfx.setTextColor(UI_LABEL, UI_PANEL);
-    gfx.drawString(askLine2, ASK_X + ASK_W / 2, ASK_Y + 32, 2);
+    {
+        char l[sizeof(askLine2)];
+        snprintf(l, sizeof(l), "%s", askLine2);
+        int y = ASK_Y + 32;
+        for (char *s = strtok(l, "\n"); s; s = strtok(nullptr, "\n"), y += ASK_LINE_H)
+            gfx.drawString(s, ASK_X + ASK_W / 2, y, 2);
+    }
     for (int b = 0; b < 2; b++) {
         bool yes = b == 0, on = yes == askYes;
         int x = yes ? ASK_YES_X : ASK_NO_X;
@@ -2198,9 +2405,10 @@ static void diagLines(const std::function<void(int, uint16_t, const String &)> &
     } else {
         line(11, UI_LABEL, "q/w -+1kHz  d/e -+10kHz  r reset  l log  k KML");
     }
-    snprintf(b, sizeof(b), "kb %s  touch %s  rawlog %s  gps %s %lu bd", kbOk ? "ok" : "--",
+    snprintf(b, sizeof(b), "kb %s  touch %s  rawlog %s  gps %s %s %lu", kbOk ? "ok" : "--",
              !input_touch_ok() ? "--" : cfg.touch ? "on" : "off", cfg.rawLog ? "on" : "off",
-             gpsSeen ? (myFixOk() ? "fix" : "nofix") : "--", (unsigned long)gpsBaud);
+             gpsSeen ? (myFixOk() ? "fix" : "nofix") : "--", gpsModel == GPS_MODEL_L76K ? "L76K" : gpsModel ? "ubx" : "?",
+             (unsigned long)gpsBaud);
     line(12, UI_LABEL, b);
 }
 
@@ -2546,6 +2754,7 @@ static void askAnswer(bool yes)
                       : k == ASK_UPLOAD_APRS  ? "radiosondy.info upload stays off"
                       : k == ASK_UPLOAD_APRSFI ? "aprs.fi upload stays off"
                       : k == ASK_UPLOAD_PS    ? "prediction server stays off"
+                      : k == ASK_GPS_RESET    ? "GPS unchanged"
                                               : "nothing changed");
     if (k == ASK_SAVE_PRESET) savePresetNow();
     else if (k == ASK_DELETE_PRESET) deletePresetNow();
@@ -2561,6 +2770,10 @@ static void askAnswer(bool yes)
 #endif
     else if (k == ASK_SAVE_WIFI) savedSaveNow();
     else if (k == ASK_DELETE_WIFI) savedDeleteNow();
+    else if (k == ASK_GPS_RESET) {
+        gpsFactoryReset("settings");
+        setMsg("GPS reset: searching it again");
+    }
 }
 
 static void cycleSondeType()
@@ -2900,9 +3113,9 @@ static void drawUiBody();
 
 // Settings are four tabs of rows: in a tab of up to ten rows digits 1-9 and 0 reach them directly (a longer
 // tab has no digits, half the rows would lack one); the trackball and the touch screen reach every row.
-// Items keep their numbers (0-49) across the tabs.
+// Items keep their numbers (0-50) across the tabs.
 // Rows 44-46 exist only in the build with the prediction server; 47-49 are in both.
-#define SET_ROWS 50
+#define SET_ROWS 51
 #if PRED_SERVER
 #define SET_TAB_MAX 28
 #else
@@ -2913,7 +3126,7 @@ static void drawUiBody();
 #define SET_Y0 46
 #define SET_ROW_H 16
 static const char *const SET_TAB_NAME[SET_TABS] = {"Radio", "Network", "Display", "System"};
-static const uint8_t SET_TAB_N[SET_TABS] = {5, 25 + 3 * PRED_SERVER, 8, 9};
+static const uint8_t SET_TAB_N[SET_TABS] = {5, 25 + 3 * PRED_SERVER, 8, 10};
 static const uint8_t SET_TAB_ITEMS[SET_TABS][SET_TAB_MAX] = {
     {18, 19, 43, 17, 1},       // sonde type, preset, bandwidth, full frames, raw log
     {25, 32, 2, 3, 11, 47, 40, 48, 49, 9, 4, 28, 5, 41, 27, 35, 36,
@@ -2922,7 +3135,7 @@ static const uint8_t SET_TAB_ITEMS[SET_TABS][SET_TAB_MAX] = {
 #endif
      6, 7, 26, 31, 29, 30, 37, 38}, // Wi-Fi, internet, launches, radii, apps, callsign, passcode, uploads, station
     {13, 16, 23, 15, 14, 10, 33, 34}, // brightness, timeout, dimming, theme, keyboard light, touch, auto lock, trackball
-    {21, 22, 0, 12, 24, 42, 8, 39, 20}}; // volume, frame volume, frame sound, time zone, DST, web, debug, password, about
+    {21, 22, 0, 12, 24, 42, 8, 39, 50, 20}}; // volume, frame volume, frame sound, time zone, DST, web, debug, password, GPS reset, about
 
 // Row of an item in the current tab, -1 when it is in another tab.
 static int setRowOf(int item)
@@ -3120,7 +3333,7 @@ static const char *const SET_NAME[SET_ROWS] = {"Frame sound",    "Raw frame log"
 #else
                                                , "", "", ""
 #endif
-                                               , "Wi-Fi power save", "Near radius", "Landed radius"
+                                               , "Wi-Fi power save", "Near radius", "Landed radius", "GPS reset"
 };
 
 // Value of every settings row, through val(item, colour, text): drawn by drawSettings, sent by /api/settings.
@@ -3176,6 +3389,8 @@ static void settingsValues(const std::function<void(int, uint16_t, const char *)
     val(36, cfg.aprsFiCmt ? UI_ACCENT : UI_DIM, cfg.aprsFiCmt ? "on" : "off");
     val(8, cfg.dbgServer ? UI_ACCENT : UI_DIM, !cfg.dbgServer ? "off" : st.wifiConnected ? "on, /debug" : "connecting");
     val(42, cfg.webUi ? UI_ACCENT : UI_DIM, !cfg.webUi ? "off" : st.wifiConnected ? st.ip : "connecting");
+    if (gpsSeen) snprintf(b, sizeof(b), "%s %lu", gps_model_name(gpsModel), (unsigned long)gpsBaud);
+    val(50, gpsSeen ? UI_DIM : UI_WARN, gpsSeen ? b : gpsAutoReset ? "not found" : "searching");
     val(39, strcmp(cfg.dbgPass, DEBUG_PASS_DEFAULT) ? UI_DIM : UI_WARN,
         strcmp(cfg.dbgPass, DEBUG_PASS_DEFAULT) ? "changed" : "default");
     val(9, cfg.apps ? UI_ACCENT : UI_DIM, APPS[cfg.apps]);
@@ -3835,7 +4050,7 @@ static void drawGps()
     }
     cardText(12, 194, 90, 1, UI_LABEL, b);
     if (aidSent) snprintf(b, sizeof(b), "aid: %s", aidText);
-    else if (gpsBaud != 38400) snprintf(b, sizeof(b), "aid: not for this GPS model");
+    else if (gpsModel == GPS_MODEL_L76K) snprintf(b, sizeof(b), "aid: not for this GPS model");
     else if (firstFixMs) snprintf(b, sizeof(b), "aid: not needed");
     else snprintf(b, sizeof(b), "aid: needs time (net or sonde)");
     cardText(100, 194, 210, 1, aidSent ? UI_GOOD : UI_LABEL, b);
@@ -4014,6 +4229,32 @@ static void cycleNamed(uint8_t &v, int n, const char *const *names, const char *
     saveSettings();
 }
 
+// GPS speeds now and after the reset, in the question.
+static void askGpsReset()
+{
+    char b[160];
+    size_t k = 0;
+    auto add = [&](const char *fmt, ...) {
+        va_list ap;
+        va_start(ap, fmt);
+        int w = vsnprintf(b + k, sizeof(b) - k, fmt, ap);
+        va_end(ap);
+        if (w > 0) k = k + w < sizeof(b) ? k + w : sizeof(b) - 1;
+    };
+    if (!gpsSeen) add("GPS not heard at any speed\n");
+    else {
+        add("Now: %s at %lu baud\n", gps_model_name(gpsModel), (unsigned long)gpsBaud);
+        if (gpsFoundBaud && gpsFoundBaud != gpsBaud) add("Found at: %lu baud\n", (unsigned long)gpsFoundBaud);
+        if (gpsSavedBaud > 0) add("Saved for power-on: %ld baud\n", (long)gpsSavedBaud);
+        else if (gpsSavedBaud == 0) add("Saved for power-on: none\n");
+        else add("Saved for power-on: unknown\n");
+    }
+    if (gpsSeen && gpsModel == GPS_MODEL_UBLOX) add("After: 38400 baud, nothing saved");
+    else if (gpsSeen && gpsModel == GPS_MODEL_L76K) add("After: 9600 baud, slower next fix");
+    else add("After: 38400 (u-blox) or 9600 (L76K)");
+    askOpen(ASK_GPS_RESET, "Reset GPS to factory settings?", b);
+}
+
 static void settingsAction(int item)
 {
     if (item < 0 || item >= SET_ROWS) return;
@@ -4097,6 +4338,7 @@ static void settingsAction(int item)
         openPresetList(false);
         return;
     }
+    if (item == 50) return askGpsReset();
     if (item == 20) {
         aboutOpen = true;
         return;
@@ -5208,8 +5450,10 @@ static void statusText(Print &o)
                   "age=%lus flight=%d cal=%d\n",
                   track.have, track.manual, track.restored, track.lat, track.lon, track.alt, track.vV, track.vH,
                   track.sats, (unsigned long)((millis() - track.ms) / 1000), flightSeen, calib.nHave);
-    o.printf("STATUS gps seen=%d fix=%d baud=%lu sats=%u lat=%.5f lon=%.5f kmh=%.1f good=%lu bad=%lu\n", gpsSeen,
-                  myFixOk(), (unsigned long)gpsBaud, g.sats, g.lat, g.lon, g.speedKmh, (unsigned long)nmea.good,
+    o.printf("STATUS gps seen=%d fix=%d baud=%lu model=%s found=%lu saved=%ld bbr=%ld flash=%ld step=%u rounds=%u "
+                  "autoreset=%d sats=%u lat=%.5f lon=%.5f kmh=%.1f good=%lu bad=%lu\n", gpsSeen,
+                  myFixOk(), (unsigned long)gpsBaud, gps_model_name(gpsModel), (unsigned long)gpsFoundBaud,
+                  (long)gpsSavedBaud, (long)gpsBbrBaud, (long)gpsFlashBaud, gpsStep, gpsSearch.rounds(), gpsAutoReset, g.sats, g.lat, g.lon, g.speedKmh, (unsigned long)nmea.good,
                   (unsigned long)nmea.bad);
     o.printf("STATUS map ok=%d error=%s zoom=%d tile_zoom_max=%d centre=%s %s\n", mapOk, mapview_error(),
                   mapview_zoom_level(), mapview_tile_zoom_max(), mapview_center_name(), m);
@@ -7429,7 +7673,7 @@ static void apiGps()
     o.add(",\"clock\":");
     o.str(clk);
     o.add(",\"utc\":%d,\"aid\":", !cfg.tzMin && cfg.dst == TZ_DST_OFF);
-    o.str(aidSent ? aidText : gpsBaud != 38400 ? "not for this GPS model" : firstFixMs ? "not needed" : "waiting for time");
+    o.str(aidSent ? aidText : gpsModel == GPS_MODEL_L76K ? "not for this GPS model" : firstFixMs ? "not needed" : "waiting for time");
     o.add(",\"sv\":[");
     static const char SYS[GNSS_COUNT] = {'G', 'R', 'E', 'C', 'J'};
     bool first = true;
@@ -7905,6 +8149,10 @@ void setup()
     sdLayout();
 
     Serial1.setRxBufferSize(4096); // GPS keeps talking while a frame capture blocks the loop
+    prefs.begin("rs41gps", true);
+    gpsSearch.begin(prefs.getUInt("bd", 38400), millis());
+    prefs.end();
+    gpsBaud = gpsSearch.baud();
     Serial1.begin(gpsBaud, SERIAL_8N1, BOARD_GPS_RX_PIN, BOARD_GPS_TX_PIN);
 
     bootStep("keyboard...");

@@ -345,7 +345,8 @@ Nella colonna dei valori, "set" indica una voce non ancora impostata, "change" u
 | | 6 | Web interface | off | controllo del T-Deck dal browser di uno smartphone o di un PC (vedi ["Interfaccia web"](#interfaccia-web)). Quando è attiva, mostra l'indirizzo da aprire |
 | | 7 | Debug server | off | pagine di controllo remoto per test e segnalazioni (vedi ["Server di debug"](#server-di-debug)). Quando è attivo, mostra "on, /debug" |
 | | 8 | Web password | default | password dell'interfaccia web e delle pagine di debug; la predefinita è `radiosonde`, con utente `tdeck`. Inserisci una nuova password, oppure `-` per tornare a quella predefinita |
-| | 9 | About | — | versione, autore e link al progetto |
+| | 9 | GPS reset | — | riporta il GPS alle impostazioni di fabbrica: mostra la velocità attuale, quella salvata e quella dopo il ripristino, poi chiede conferma |
+| | 10 | About | — | versione, autore e link al progetto |
 
 Timeout dello schermo: con lo schermo spento o attenuato il T-Deck continua a ricevere, registrare ed emettere suoni. Il primo tasto o tocco riporta lo schermo alla luminosità normale senza eseguire altri comandi; gli allarmi lo riaccendono automaticamente. Light, medium e strong riducono la luminosità scelta rispettivamente a metà, a un quarto e a un ottavo.
 

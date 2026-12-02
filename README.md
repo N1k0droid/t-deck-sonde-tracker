@@ -345,7 +345,8 @@ In the value column, "set" marks a row not set yet, "change" a row already set.
 | | 6 | Web interface | off | control of the T-Deck from the browser of a smartphone or PC (see ["Web interface"](#web-interface)). When on, it shows the address to open |
 | | 7 | Debug server | off | remote control pages for tests and problem reports (see ["Debug server"](#debug-server)). When on, it shows "on, /debug" |
 | | 8 | Web password | default | password of the web interface and of the debug pages; the default is `radiosonde`, with user `tdeck`. Enter a new password, or `-` to go back to the default one |
-| | 9 | About | — | version, author and project link |
+| | 9 | GPS reset | — | GPS back to factory settings: shows its speed now, the saved one and the one after the reset, then asks for confirmation |
+| | 10 | About | — | version, author and project link |
 
 Screen timeout: with the screen off or dimmed, the T-Deck keeps receiving, logging and playing sounds. The first key or touch brings the screen back to normal brightness without running any other command; alarms switch it back on automatically. Light, medium and strong reduce the chosen brightness to a half, a quarter and an eighth respectively.
 
