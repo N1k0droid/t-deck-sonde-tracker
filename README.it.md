@@ -164,8 +164,8 @@ Il Wi-Fi permette di usare le funzioni online, come le informazioni di SondeHub,
 
 1. Attiva l'hotspot sullo smartphone. Su iPhone abilita anche Massimizza compatibilità, così l'hotspot usa la banda a 2,4 GHz.
 2. Sul T-Deck apri Settings, scheda Network, e seleziona Scan networks. Dopo qualche secondo compare l'elenco delle reti disponibili.
-3. Scegli la rete. Se è protetta, inserisci la password nel riquadro che si apre e premi Invio; la password resta visibile durante la digitazione.
-4. Per ritrovare la rete ai prossimi avvii, apri Saved networks (Settings > Network) e seleziona la prima riga, "+ save this network".
+3. Scegli la rete. Se è protetta, inserisci la password nel riquadro che si apre e premi Invio; la password resta visibile durante la digitazione. Una rete già salvata non chiede di nuovo la password: il T-Deck chiede solo se collegarsi con quella salvata (premi `m` per scriverne una nuova).
+4. La finestra "Connecting to" aspetta il collegamento Wi-Fi fino a 15 secondi. Se la rete risponde e il T-Deck risulta connesso, chiede se salvarla, per ritrovarla ai prossimi avvii (se rispondi No, puoi comunque salvarla più tardi da Saved networks (Settings > Network), prima riga "+ save this network"). Se il T-Deck non si collega, torna alla rete che usava prima (se disponibile) e spiega il motivo della mancata connessione (per esempio una password sbagliata).
 5. Per le funzioni online attiva Internet via Wi-Fi (Settings > Network). Per la pagina web attiva Web interface (Settings > System).
 6. Dopo qualche secondo, la riga Web interface mostra l'indirizzo IP del T-Deck.
 7. Collega lo smartphone o il PC alla stessa rete e apri nel browser `http://<ip>/`, sostituendo `<ip>` con l'indirizzo mostrato.
@@ -250,7 +250,7 @@ La mappa mostra la tua posizione in blu, la sonda in rosso, la traccia del volo,
 - Il tasto `c` centra la vista; il trackball la sposta.
 - Il pulsante QR in alto a sinistra, o il tasto `g`, mostra un codice QR: inquadralo con lo smartphone per avviare la navigazione verso la sonda o verso il punto di atterraggio.
 
-Le tessere della mappa vanno preparate e copiate sulla SD: vedi ["Mappa offline"](#mappa-offline). Senza la cartella `/maps`, la pagina mostra le istruzioni per prepararla. Dove manca una singola tessera, lo sfondo è grigio.
+Le tessere della mappa vanno preparate e copiate sulla SD: vedi ["Mappa offline"](#mappa-offline). Senza la cartella `/maps`, la pagina mostra le istruzioni per prepararla e un pulsante Download world map: dopo una conferma scarica la mappa base del mondo (zoom 0-6, 8,5 MB) dalla release Maps e la installa, senza riavviare. Serve una rete Wi-Fi, e durante il download la radio è in pausa. Dove manca una singola tessera, lo sfondo è grigio.
 <br clear="right">
 
 ### Signal (avvicinamento)
@@ -304,31 +304,32 @@ Nella colonna dei valori, "set" indica una voce non ancora impostata, "change" u
 | | 3 | Receiver bandwidth | 14.6 kHz | larghezza del filtro di ricezione, da 9,7 a 39 kHz. È consigliato 14,6: un filtro più largo fa entrare più rumore e a 19,5 kHz le RS41 deboli si perdono. M10/M20 usano sempre almeno 23,4. Il valore è in arancione quando è diverso da 14,6. Le app di caccia non possono modificarlo |
 | | 4 | Full frames | on | riceve i frame interi da 320/518 byte (vedi ["Frame completi e sensore d'ozono"](#frame-completi-e-sensore-dozono)). Se disattivato, riceve 255 byte e usa la correzione d'errore |
 | | 5 | Raw frame log | on | salva sulla SD i dati grezzi ricevuti |
-| Network | 1 | Scan networks | — | cerca le reti Wi-Fi vicine, solo quando viene premuto. La rete scelta sostituisce il nome della rete configurata; se è protetta, un riquadro chiede la password |
-| | 2 | Saved networks | — | la prima riga, "+ save this network", salva nome e password della rete configurata, dopo una conferma. Sotto compaiono le reti salvate: quella scelta sostituisce nome e password della rete, anche dopo il riavvio. Le reti sono salvate in `wifi.txt`; per eliminarne una selezionala e premi `$`, oppure usa il cestino nell'interfaccia web |
-| | 3 | Wi-Fi name | — | nome della rete Wi-Fi, per esempio l'hotspot dello smartphone |
-| | 4 | Wi-Fi password | set | password della rete, salvata nel dispositivo senza cifratura |
-| | 5 | Internet via Wi-Fi | off | usa internet tramite la rete Wi-Fi configurata. Indica "online" solo mentre un server risponde davvero e "no internet" quando non risponde nessuno; dopo 3 minuti in questo stato il T-Deck si ricollega da solo |
-| | 6 | Wi-Fi power save | off | mette in pausa il Wi-Fi tra un beacon del router e il successivo. Riduce i consumi, ma con alcuni router il collegamento smette di funzionare. Con Hunting apps attivo il risparmio è sempre acceso, perché il Bluetooth lo richiede, e la voce mostra "on (apps)" |
-| | 7 | Launch predictions | 24 h | intervallo in cui la scheda Launches cerca i lanci: 12 h, 24 h, 3, 5 o 7 giorni |
-| | 8 | Near radius | 300 km | distanza massima delle sonde nell'elenco Near: 25, 50, 100, 200, 300, 400 o 500 km. La sonda che segui resta nell'elenco anche quando è più lontana |
-| | 9 | Landed radius | 400 km | distanza massima dei voli nell'elenco Landed, con gli stessi valori di Near radius |
-| | 10 | Hunting apps | off | collegamento con le app di caccia: off, Bluetooth, Bluetooth + Wi-Fi |
-| | 11 | Callsign | — | il tuo nominativo, unico per tutti gli invii. Viene salvato in maiuscolo, per esempio `IT9ABC-9` |
-| | 12 | APRS passcode | set | passcode APRS-IS del tuo nominativo, necessario per radiosondy.info e aprs.fi. È un numero calcolato dal nominativo: puoi ottenerlo con un calcolatore di passcode APRS, ne esistono molti online, o dal tuo servizio APRS. Richiede un nominativo di radioamatore |
-| | 13 | SondeHub upload | awaiting approval | sospeso: SondeHub non ha ancora approvato questo firmware, quindi la voce non si può attivare. Premendola compaiono le indicazioni per contribuire: vedi ["SondeHub: serve aiuto"](#sondehub-serve-aiuto) |
-| | 14 | SondeHub JSON log | on | salva ogni frame ricevuto, nel formato di SondeHub, in `sondehub/<seriale>.json` sulla SD, circa 2 MB per ora di ricezione. Sono i file da inviarmi per l'approvazione: vedi ["SondeHub: serve aiuto"](#sondehub-serve-aiuto) |
-| | 15 | radiosondy.info upload | off | invia a radiosondy.info le sonde ricevute come oggetti APRS, uno per sonda ogni 30 s. L'attivazione chiede conferma |
-| | 16 | aprs.fi upload | off | invia ad aprs.fi la posizione della tua stazione, con l'icona scelta più sotto, tramite la rete APRS-IS principale (server europei). L'attivazione chiede conferma. Invia solo la stazione: le sonde vanno a radiosondy.info |
-| | 17 | aprs.fi comment | on | aggiunge un commento adatto alla situazione: caccia in corso (stazione mobile), ricezione (stazione fissa) o ricerca di sonde. I testi sono in `aprsfi.txt` |
-| | 18 | Only sondes in flight | on | invia solo le sonde viste in volo; se disattivato, invia anche una sonda a terra |
-| | 19 | Send my position | off | servizi che ricevono la posizione della tua stazione: off, all (radiosondy.info e aprs.fi), solo radiosondy, solo aprs.fi. L'opzione SondeHub resta grigia finché SondeHub non approva il firmware. aprs.fi riceve solo questa posizione, quindi il suo invio richiede all o aprs.fi. Con all, la posizione viene scritta anche nei file JSON per SondeHub |
-| | 20 | Station | mobile | mobile compare come auto inseguitrice, fixed come ricevitore. Su radiosondy.info e aprs.fi la stazione fissa usa sempre l'icona della parabola `` /` ``, perché radiosondy.info elenca così i ricevitori. La stazione mobile invia anche velocità, direzione e quota |
-| | 21 | Mobile icon | person | icona della stazione mobile su radiosondy.info e aprs.fi: persona `/[`, auto `/>` oppure `/(`, usata da altri ricevitori di radiosonde |
-| | 22 | Mobile update | 60 s | intervallo di invio della posizione della stazione mobile: 30 s, 60 s, 2, 5, 10 o 15 min. Su aprs.fi al massimo una volta al minuto |
-| | 23 | Fixed update | 30 min | intervallo di invio della posizione della stazione fissa: 10, 30 o 60 min |
-| | 24 | GPS fix wait | 1 min | la posizione viene condivisa solo dopo che il GPS ha mantenuto un fix buono (3D, almeno 5 satelliti, HDOP fino a 3) per questo tempo senza interruzioni: 30 s, 1, 2 o 5 min. I primi fix dopo l'accensione possono essere imprecisi |
-| | 25 | Min distance | off | per la stazione mobile: nessuna nuova posizione finché non si è spostata almeno di questa distanza dall'ultima inviata. Opzioni: off, 200 m, 500 m, 1 km. Un nuovo commento o una nuova icona vengono comunque inviati |
+| Network | 1 | Wi-Fi status | — | stato del Wi-Fi: connected, connecting, off o no network. Selezionandolo si apre una finestra con l'intensità del segnale, la configurazione IP completa (indirizzo, maschera, gateway, DNS), il router e il MAC address del T-Deck |
+| | 2 | Scan networks | — | cerca le reti Wi-Fi vicine; mentre l'elenco è aperto, si aggiorna ogni 10 secondi. Una rete protetta chiede la password, una già salvata chiede solo se usare la password salvata. Poi il T-Deck prova la rete fino a 15 secondi: se si collega chiede se salvarla, altrimenti torna alla rete di prima |
+| | 3 | Saved networks | — | la prima riga, "+ save this network", salva nome e password della rete configurata, dopo una conferma. Sotto compaiono le reti salvate: quella scelta sostituisce nome e password della rete, anche dopo il riavvio. Le reti sono salvate in `wifi.txt`; per eliminarne una selezionala e premi `$`, oppure usa il cestino nell'interfaccia web |
+| | 4 | Wi-Fi name | — | nome della rete Wi-Fi, per esempio l'hotspot dello smartphone |
+| | 5 | Wi-Fi password | set | password della rete, salvata nel dispositivo senza cifratura |
+| | 6 | Internet via Wi-Fi | off | usa internet tramite la rete Wi-Fi configurata. Indica "online" solo mentre un server risponde davvero e "no internet" quando non risponde nessuno; dopo 3 minuti in questo stato il T-Deck si ricollega da solo |
+| | 7 | Wi-Fi power save | off | mette in pausa il Wi-Fi tra un beacon del router e il successivo. Riduce i consumi, ma con alcuni router il collegamento smette di funzionare. Con Hunting apps attivo il risparmio è sempre acceso, perché il Bluetooth lo richiede, e la voce mostra "on (apps)" |
+| | 8 | Launch predictions | 24 h | intervallo in cui la scheda Launches cerca i lanci: 12 h, 24 h, 3, 5 o 7 giorni |
+| | 9 | Near radius | 300 km | distanza massima delle sonde nell'elenco Near: 25, 50, 100, 200, 300, 400 o 500 km. La sonda che segui resta nell'elenco anche quando è più lontana |
+| | 10 | Landed radius | 400 km | distanza massima dei voli nell'elenco Landed, con gli stessi valori di Near radius |
+| | 11 | Hunting apps | off | collegamento con le app di caccia: off, Bluetooth, Bluetooth + Wi-Fi |
+| | 12 | Callsign | — | il tuo nominativo, unico per tutti gli invii. Viene salvato in maiuscolo, per esempio `IT9ABC-9` |
+| | 13 | APRS passcode | set | passcode APRS-IS del tuo nominativo, necessario per radiosondy.info e aprs.fi. È un numero calcolato dal nominativo: puoi ottenerlo con un calcolatore di passcode APRS, ne esistono molti online, o dal tuo servizio APRS. Richiede un nominativo di radioamatore |
+| | 14 | SondeHub upload | awaiting approval | sospeso: SondeHub non ha ancora approvato questo firmware, quindi la voce non si può attivare. Premendola compaiono le indicazioni per contribuire: vedi ["SondeHub: serve aiuto"](#sondehub-serve-aiuto) |
+| | 15 | SondeHub JSON log | on | salva ogni frame ricevuto, nel formato di SondeHub, in `sondehub/<seriale>.json` sulla SD, circa 2 MB per ora di ricezione. Sono i file da inviarmi per l'approvazione: vedi ["SondeHub: serve aiuto"](#sondehub-serve-aiuto) |
+| | 16 | radiosondy.info upload | off | invia a radiosondy.info le sonde ricevute come oggetti APRS, uno per sonda ogni 30 s. L'attivazione chiede conferma |
+| | 17 | aprs.fi upload | off | invia ad aprs.fi la posizione della tua stazione, con l'icona scelta più sotto, tramite la rete APRS-IS principale (server europei). L'attivazione chiede conferma. Invia solo la stazione: le sonde vanno a radiosondy.info |
+| | 18 | aprs.fi comment | on | aggiunge un commento adatto alla situazione: caccia in corso (stazione mobile), ricezione (stazione fissa) o ricerca di sonde. I testi sono in `aprsfi.txt` |
+| | 19 | Only sondes in flight | on | invia solo le sonde viste in volo; se disattivato, invia anche una sonda a terra |
+| | 20 | Send my position | off | servizi che ricevono la posizione della tua stazione: off, all (radiosondy.info e aprs.fi), solo radiosondy, solo aprs.fi. L'opzione SondeHub resta grigia finché SondeHub non approva il firmware. aprs.fi riceve solo questa posizione, quindi il suo invio richiede all o aprs.fi. Con all, la posizione viene scritta anche nei file JSON per SondeHub |
+| | 21 | Station | mobile | mobile compare come auto inseguitrice, fixed come ricevitore. Su radiosondy.info e aprs.fi la stazione fissa usa sempre l'icona della parabola `` /` ``, perché radiosondy.info elenca così i ricevitori. La stazione mobile invia anche velocità, direzione e quota |
+| | 22 | Mobile icon | person | icona della stazione mobile su radiosondy.info e aprs.fi: persona `/[`, auto `/>` oppure `/(`, usata da altri ricevitori di radiosonde |
+| | 23 | Mobile update | 60 s | intervallo di invio della posizione della stazione mobile: 30 s, 60 s, 2, 5, 10 o 15 min. Su aprs.fi al massimo una volta al minuto |
+| | 24 | Fixed update | 30 min | intervallo di invio della posizione della stazione fissa: 10, 30 o 60 min |
+| | 25 | GPS fix wait | 1 min | la posizione viene condivisa solo dopo che il GPS ha mantenuto un fix buono (3D, almeno 5 satelliti, HDOP fino a 3) per questo tempo senza interruzioni: 30 s, 1, 2 o 5 min. I primi fix dopo l'accensione possono essere imprecisi |
+| | 26 | Min distance | off | per la stazione mobile: nessuna nuova posizione finché non si è spostata almeno di questa distanza dall'ultima inviata. Opzioni: off, 200 m, 500 m, 1 km. Un nuovo commento o una nuova icona vengono comunque inviati |
 | Display | 1 | Screen brightness | 100% | luminosità dello schermo: 100%, 75%, 50%, 25%, 12% per la notte |
 | | 2 | Screen timeout | 5 min | tempo senza uso dei comandi dopo il quale lo schermo si spegne o si attenua: sempre acceso, 1, 5 o 10 min |
 | | 3 | Screen dimming | screen off | comportamento allo scadere del tempo: screen off spegne lo schermo; light, medium e strong lo lasciano acceso ma attenuato, strong il più scuro |
@@ -361,7 +362,7 @@ Il T-Deck legge la mappa dalla SD, suddivisa in tessere PNG da 256 pixel nella c
 Dove manca una tessera, il T-Deck ingrandisce quella del livello di zoom inferiore. Conviene quindi preparare una mappa a strati, con poco dettaglio sulle aree ampie e il massimo dettaglio solo nella zona di caccia.
 
 ### Mappe pronte
-Ho preparato due mappe pronte, nella [release Maps](https://github.com/N1k0droid/t-deck-sonde-tracker/releases/tag/maps-2026-12): tutto il mondo fino allo zoom 6 (circa 9 MB, una buona prima prova) e l'Italia fino allo zoom 12 (149 MB, con le strade principali). Scaricane una, estraila e copia la cartella `maps` nella radice della SD. Per gli sterrati nella tua zona di caccia puoi aggiungere dettaglio con lo script qui sotto.
+Ho preparato due mappe pronte, nella [release Maps](https://github.com/N1k0droid/t-deck-sonde-tracker/releases/tag/maps-2026-12): tutto il mondo fino allo zoom 6 (circa 9 MB, una buona prima prova) e l'Italia fino allo zoom 12 (149 MB, con le strade principali). Scaricane una, estraila e copia la cartella `maps` nella radice della SD. La mappa del mondo si può scaricare anche direttamente dal T-Deck, con il pulsante della pagina Map. Per gli sterrati nella tua zona di caccia puoi aggiungere dettaglio con lo script qui sotto.
 
 ### Requisiti
 - Docker in esecuzione (Docker Desktop su Windows o Mac).
@@ -557,7 +558,7 @@ I file del T-Deck si trovano nella cartella `/t-deck-sonde-tracker/`. Fanno ecce
 | `log.txt` | registro dei pacchetti ricevuti |
 | `raw.txt` | dati grezzi per l'analisi (Raw frame log) |
 | `presets.txt` | preset di frequenza (vedi ["Preset"](#preset)) |
-| `wifi.txt` | reti Wi-Fi salvate, una per riga nel formato `nome,password` (`nome,` per una rete aperta). Si può scrivere anche a mano. La prima virgola separa nome e password, quindi il nome non può contenere virgole; gli spazi iniziali e finali vengono rimossi. Le password sono in chiaro: tienilo presente se presti la scheda |
+| `wifi.txt` | reti Wi-Fi salvate, una per riga nel formato `nome,password` (`nome,` per una rete aperta). Si può scrivere anche a mano. La prima virgola separa nome e password; gli spazi iniziali e finali vengono rimossi. Un nome con una virgola o con spazi alle estremità, o una password con spazi alle estremità, si scrive tra virgolette doppie (`""` per una virgoletta al suo interno): il T-Deck lo fa da solo quando salva una rete. Le password sono in chiaro: tienilo presente se presti la scheda |
 | `aprsfi.txt` | commenti per aprs.fi, uno per riga nel formato `chiave = testo`. Le chiavi sono `chase` (stazione mobile che riceve una sonda), `receive` (stazione fissa), `idle` (nessuna sonda ricevuta via radio), più `chase_nosite` e `receive_nosite` quando non c'è un preset in uso. `{serial}` viene sostituito con la sonda, `{site}` con il nome del preset in uso. Il file viene creato al primo avvio con i testi in inglese; modificalo per cambiarli, con al massimo 59 caratteri e senza `\|` o `~` |
 | `sondehub/<seriale>.json` | ogni frame ricevuto nel formato di SondeHub, una riga per frame (SondeHub JSON log). Contiene i dati della sonda, il tuo nominativo e, solo se Send my position è "all", la tua posizione. Vedi ["SondeHub: serve aiuto"](#sondehub-serve-aiuto) |
 | `gpsdb.ubx` | dati dei satelliti salvati dal GPS, per un fix più rapido |

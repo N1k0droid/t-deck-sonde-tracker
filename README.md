@@ -164,8 +164,8 @@ Wi-Fi lets you use the online features, such as SondeHub information, time synch
 
 1. Turn on the hotspot on the smartphone. On an iPhone also enable Maximize Compatibility, so that the hotspot uses the 2.4 GHz band.
 2. On the T-Deck open Settings, Network tab, and select Scan networks. After a few seconds the list of available networks appears.
-3. Choose the network. If it is protected, enter the password in the box that opens and press Enter; the password stays visible while you type.
-4. To find the network again at the next starts, open Saved networks (Settings > Network) and select the first row, "+ save this network".
+3. Choose the network. If it is protected, enter the password in the box that opens and press Enter; the password stays visible while you type. A network you have already saved does not ask for the password again: the T-Deck only asks whether to connect with the saved one (press `m` to type a new one).
+4. The "Connecting to" window waits up to 15 seconds for the Wi-Fi connection. If the network answers and the T-Deck is connected, it asks whether to save the network, so that it is found again at the next starts (if you answer No, you can still save it later from Saved networks (Settings > Network), first row "+ save this network"). If the T-Deck does not connect, it goes back to the network it was using before (if available) and explains why the connection failed (for example a wrong password).
 5. For the online features turn on Internet via Wi-Fi (Settings > Network). For the web page turn on Web interface (Settings > System).
 6. After a few seconds, the Web interface row shows the T-Deck's IP address.
 7. Connect the smartphone or PC to the same network and open `http://<ip>/` in the browser, replacing `<ip>` with the address shown.
@@ -250,7 +250,7 @@ The map shows your position in blue, the sonde in red, the flight track, the lin
 - The `c` key centres the view; the trackball moves it.
 - The QR button at the top left, or the `g` key, shows a QR code: scan it with the smartphone to start navigation to the sonde or to the landing point.
 
-The map tiles must be prepared and copied to the SD card: see ["Offline map"](#offline-map). Without the `/maps` folder, the page shows the instructions to prepare it. Where a single tile is missing, the background is grey.
+The map tiles must be prepared and copied to the SD card: see ["Offline map"](#offline-map). Without the `/maps` folder, the page shows the instructions to prepare it and a Download world map button: after a confirmation it downloads the basic world map (zoom 0-6, 8.5 MB) from the Maps release and installs it, without a restart. It needs a Wi-Fi network, and the radio is paused during the download. Where a single tile is missing, the background is grey.
 <br clear="right">
 
 ### Signal (approach)
@@ -304,31 +304,32 @@ In the value column, "set" marks a row not set yet, "change" a row already set.
 | | 3 | Receiver bandwidth | 14.6 kHz | width of the receive filter, 9.7 to 39 kHz. 14.6 is recommended: a wider filter lets in more noise, and at 19.5 kHz weak RS41 sondes are lost. M10/M20 always use at least 23.4. The value is orange when it differs from 14.6. Hunting apps cannot change it |
 | | 4 | Full frames | on | receives whole 320/518-byte frames (see ["Full frames and ozone sensor"](#full-frames-and-ozone-sensor)). When off, it receives 255 bytes and uses error correction |
 | | 5 | Raw frame log | on | saves the raw received data to the SD card |
-| Network | 1 | Scan networks | — | searches for nearby Wi-Fi networks, only when pressed. The chosen network replaces the configured network name; if it is protected, a box asks for the password |
-| | 2 | Saved networks | — | the first row, "+ save this network", saves the name and password of the configured network, after a confirmation. The saved networks are listed below: the one you choose replaces the network name and password, also after a restart. The networks are stored in `wifi.txt`; to delete one, select it and press `$`, or use the bin in the web interface |
-| | 3 | Wi-Fi name | — | Wi-Fi network name, for example the smartphone hotspot |
-| | 4 | Wi-Fi password | set | network password, stored on the device without encryption |
-| | 5 | Internet via Wi-Fi | off | uses the internet through the configured Wi-Fi network. It shows "online" only while a server really answers and "no internet" when none does; after 3 minutes in that state the T-Deck reconnects by itself |
-| | 6 | Wi-Fi power save | off | pauses the Wi-Fi between one router beacon and the next. It lowers consumption, but with some routers the link stops working. With Hunting apps on, power save is always on, because Bluetooth needs it, and the row shows "on (apps)" |
-| | 7 | Launch predictions | 24 h | time span in which the Launches tab looks for launches: 12 h, 24 h, 3, 5 or 7 days |
-| | 8 | Near radius | 300 km | maximum distance of the sondes in the Near list: 25, 50, 100, 200, 300, 400 or 500 km. The sonde you follow stays in the list even when it is farther away |
-| | 9 | Landed radius | 400 km | maximum distance of the flights in the Landed list, with the same values as Near radius |
-| | 10 | Hunting apps | off | link with the hunting apps: off, Bluetooth, Bluetooth + Wi-Fi |
-| | 11 | Callsign | — | your callsign, one for all uploads. It is saved in capitals, for example `IT9ABC-9` |
-| | 12 | APRS passcode | set | APRS-IS passcode of your callsign, needed for radiosondy.info and aprs.fi. It is a number computed from the callsign: you can get it from an APRS passcode calculator, there are many online, or from your APRS service. It requires an amateur radio callsign |
-| | 13 | SondeHub upload | awaiting approval | suspended: SondeHub has not approved this firmware yet, so the row cannot be turned on. Pressing it shows how to help: see ["SondeHub: help wanted"](#sondehub-help-wanted) |
-| | 14 | SondeHub JSON log | on | saves every received frame, in the SondeHub format, in `sondehub/<serial>.json` on the SD card, about 2 MB per hour of reception. These are the files to send me for the approval: see ["SondeHub: help wanted"](#sondehub-help-wanted) |
-| | 15 | radiosondy.info upload | off | sends the received sondes to radiosondy.info as APRS objects, one per sonde every 30 s. Turning it on asks for confirmation |
-| | 16 | aprs.fi upload | off | sends your station position to aprs.fi, with the icon chosen further down, through the main APRS-IS network (European servers). Turning it on asks for confirmation. It sends only the station: the sondes go to radiosondy.info |
-| | 17 | aprs.fi comment | on | adds a comment that fits the situation: hunt in progress (mobile station), reception (fixed station) or looking for sondes. The texts are in `aprsfi.txt` |
-| | 18 | Only sondes in flight | on | sends only sondes seen in flight; when off, it also sends a sonde on the ground |
-| | 19 | Send my position | off | services that receive your station position: off, all (radiosondy.info and aprs.fi), only radiosondy, only aprs.fi. The SondeHub option stays grey until SondeHub approves the firmware. aprs.fi receives only this position, so its upload needs all or aprs.fi. With all, the position is also written to the SondeHub JSON files |
-| | 20 | Station | mobile | mobile is shown as a chase car, fixed as a receiver. On radiosondy.info and aprs.fi a fixed station always uses the dish icon `` /` ``, because that is how radiosondy.info lists receivers. A mobile station also sends speed, course and altitude |
-| | 21 | Mobile icon | person | icon of the mobile station on radiosondy.info and aprs.fi: person `/[`, car `/>` or `/(`, used by other radiosonde receivers |
-| | 22 | Mobile update | 60 s | interval for sending the mobile station position: 30 s, 60 s, 2, 5, 10 or 15 min. On aprs.fi at most once a minute |
-| | 23 | Fixed update | 30 min | interval for sending the fixed station position: 10, 30 or 60 min |
-| | 24 | GPS fix wait | 1 min | the position is shared only after the GPS has held a good fix (3D, at least 5 satellites, HDOP up to 3) for this long without a break: 30 s, 1, 2 or 5 min. The first fixes after switching on can be inaccurate |
-| | 25 | Min distance | off | for a mobile station: no new position until it has moved at least this far from the last one sent. Options: off, 200 m, 500 m, 1 km. A new comment or a new icon is still sent |
+| Network | 1 | Wi-Fi status | — | state of the Wi-Fi: connected, connecting, off or no network. Selecting it opens a window with the signal strength, the full IP configuration (address, mask, gateway, DNS), the router and the MAC address of the T-Deck |
+| | 2 | Scan networks | — | searches for nearby Wi-Fi networks; while the list is open, it is refreshed every 10 seconds. A protected network asks for its password, a saved one only asks whether to use the saved password. The T-Deck then tries the network for up to 15 seconds: if it connects, it asks whether to save it, otherwise it goes back to the previous network |
+| | 3 | Saved networks | — | the first row, "+ save this network", saves the name and password of the configured network, after a confirmation. The saved networks are listed below: the one you choose replaces the network name and password, also after a restart. The networks are stored in `wifi.txt`; to delete one, select it and press `$`, or use the bin in the web interface |
+| | 4 | Wi-Fi name | — | Wi-Fi network name, for example the smartphone hotspot |
+| | 5 | Wi-Fi password | set | network password, stored on the device without encryption |
+| | 6 | Internet via Wi-Fi | off | uses the internet through the configured Wi-Fi network. It shows "online" only while a server really answers and "no internet" when none does; after 3 minutes in that state the T-Deck reconnects by itself |
+| | 7 | Wi-Fi power save | off | pauses the Wi-Fi between one router beacon and the next. It lowers consumption, but with some routers the link stops working. With Hunting apps on, power save is always on, because Bluetooth needs it, and the row shows "on (apps)" |
+| | 8 | Launch predictions | 24 h | time span in which the Launches tab looks for launches: 12 h, 24 h, 3, 5 or 7 days |
+| | 9 | Near radius | 300 km | maximum distance of the sondes in the Near list: 25, 50, 100, 200, 300, 400 or 500 km. The sonde you follow stays in the list even when it is farther away |
+| | 10 | Landed radius | 400 km | maximum distance of the flights in the Landed list, with the same values as Near radius |
+| | 11 | Hunting apps | off | link with the hunting apps: off, Bluetooth, Bluetooth + Wi-Fi |
+| | 12 | Callsign | — | your callsign, one for all uploads. It is saved in capitals, for example `IT9ABC-9` |
+| | 13 | APRS passcode | set | APRS-IS passcode of your callsign, needed for radiosondy.info and aprs.fi. It is a number computed from the callsign: you can get it from an APRS passcode calculator, there are many online, or from your APRS service. It requires an amateur radio callsign |
+| | 14 | SondeHub upload | awaiting approval | suspended: SondeHub has not approved this firmware yet, so the row cannot be turned on. Pressing it shows how to help: see ["SondeHub: help wanted"](#sondehub-help-wanted) |
+| | 15 | SondeHub JSON log | on | saves every received frame, in the SondeHub format, in `sondehub/<serial>.json` on the SD card, about 2 MB per hour of reception. These are the files to send me for the approval: see ["SondeHub: help wanted"](#sondehub-help-wanted) |
+| | 16 | radiosondy.info upload | off | sends the received sondes to radiosondy.info as APRS objects, one per sonde every 30 s. Turning it on asks for confirmation |
+| | 17 | aprs.fi upload | off | sends your station position to aprs.fi, with the icon chosen further down, through the main APRS-IS network (European servers). Turning it on asks for confirmation. It sends only the station: the sondes go to radiosondy.info |
+| | 18 | aprs.fi comment | on | adds a comment that fits the situation: hunt in progress (mobile station), reception (fixed station) or looking for sondes. The texts are in `aprsfi.txt` |
+| | 19 | Only sondes in flight | on | sends only sondes seen in flight; when off, it also sends a sonde on the ground |
+| | 20 | Send my position | off | services that receive your station position: off, all (radiosondy.info and aprs.fi), only radiosondy, only aprs.fi. The SondeHub option stays grey until SondeHub approves the firmware. aprs.fi receives only this position, so its upload needs all or aprs.fi. With all, the position is also written to the SondeHub JSON files |
+| | 21 | Station | mobile | mobile is shown as a chase car, fixed as a receiver. On radiosondy.info and aprs.fi a fixed station always uses the dish icon `` /` ``, because that is how radiosondy.info lists receivers. A mobile station also sends speed, course and altitude |
+| | 22 | Mobile icon | person | icon of the mobile station on radiosondy.info and aprs.fi: person `/[`, car `/>` or `/(`, used by other radiosonde receivers |
+| | 23 | Mobile update | 60 s | interval for sending the mobile station position: 30 s, 60 s, 2, 5, 10 or 15 min. On aprs.fi at most once a minute |
+| | 24 | Fixed update | 30 min | interval for sending the fixed station position: 10, 30 or 60 min |
+| | 25 | GPS fix wait | 1 min | the position is shared only after the GPS has held a good fix (3D, at least 5 satellites, HDOP up to 3) for this long without a break: 30 s, 1, 2 or 5 min. The first fixes after switching on can be inaccurate |
+| | 26 | Min distance | off | for a mobile station: no new position until it has moved at least this far from the last one sent. Options: off, 200 m, 500 m, 1 km. A new comment or a new icon is still sent |
 | Display | 1 | Screen brightness | 100% | screen brightness: 100%, 75%, 50%, 25%, 12% for the night |
 | | 2 | Screen timeout | 5 min | time without input after which the screen switches off or dims: always on, 1, 5 or 10 min |
 | | 3 | Screen dimming | screen off | what happens at the timeout: screen off switches the screen off; light, medium and strong keep it on but dimmed, strong the darkest |
@@ -361,7 +362,7 @@ The T-Deck reads the map from the SD card, split into 256-pixel PNG tiles in the
 Where a tile is missing, the T-Deck enlarges the one from the lower zoom level. It is therefore best to prepare a layered map, with little detail over large areas and full detail only in your hunting area.
 
 ### Ready-made maps
-I have prepared two ready-made maps, in the [Maps release](https://github.com/N1k0droid/t-deck-sonde-tracker/releases/tag/maps-2026-12): the whole world up to zoom 6 (about 9 MB, a good first test) and Italy up to zoom 12 (149 MB, with the main roads). Download one, extract it and copy the `maps` folder to the root of the SD card. For dirt tracks in your hunting area you can add more detail with the script below.
+I have prepared two ready-made maps, in the [Maps release](https://github.com/N1k0droid/t-deck-sonde-tracker/releases/tag/maps-2026-12): the whole world up to zoom 6 (about 9 MB, a good first test) and Italy up to zoom 12 (149 MB, with the main roads). Download one, extract it and copy the `maps` folder to the root of the SD card. The world map can also be downloaded directly from the T-Deck, with the button on the Map page. For dirt tracks in your hunting area you can add more detail with the script below.
 
 ### Requirements
 - Docker running (Docker Desktop on Windows or Mac).
@@ -557,7 +558,7 @@ The T-Deck's files are in the `/t-deck-sonde-tracker/` folder. The exception is 
 | `log.txt` | log of the received packets |
 | `raw.txt` | raw data for analysis (Raw frame log) |
 | `presets.txt` | frequency presets (see ["Presets"](#presets)) |
-| `wifi.txt` | saved Wi-Fi networks, one per line in the format `name,password` (`name,` for an open network). It can also be written by hand. The first comma separates name and password, so the name cannot contain commas; leading and trailing spaces are removed. The passwords are in plain text: keep this in mind if you lend the card |
+| `wifi.txt` | saved Wi-Fi networks, one per line in the format `name,password` (`name,` for an open network). It can also be written by hand. The first comma separates name and password; leading and trailing spaces are removed. A name with a comma or with spaces at its ends, or a password with spaces at its ends, is written in double quotes (`""` for a quote inside): the T-Deck does this by itself when it saves a network. The passwords are in plain text: keep this in mind if you lend the card |
 | `aprsfi.txt` | comments for aprs.fi, one per line in the format `key = text`. The keys are `chase` (mobile station receiving a sonde), `receive` (fixed station), `idle` (no sonde received by radio), plus `chase_nosite` and `receive_nosite` for when no preset is in use. `{serial}` is replaced with the sonde, `{site}` with the name of the preset in use. The file is created at the first start with English texts; edit it to change them, with at most 59 characters and no `\|` or `~` |
 | `sondehub/<serial>.json` | every received frame in the SondeHub format, one line per frame (SondeHub JSON log). It holds the sonde data, your callsign and, only if Send my position is "all", your position. See ["SondeHub: help wanted"](#sondehub-help-wanted) |
 | `gpsdb.ubx` | satellite data saved by the GPS, for a faster fix |

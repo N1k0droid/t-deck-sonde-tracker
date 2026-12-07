@@ -49,6 +49,7 @@ struct UploaderCfg {
     uint16_t minMoveM;  // mobile: no new position until moved this far from the last one sent (0 = always)
     char ssid[33];
     char pass[64];
+    bool fastJoin;  // a network being tried on the T-Deck: attempts every few seconds, not every 20
     char callsign[16];
     char swVersion[8];
 };
@@ -80,6 +81,13 @@ struct UploaderStatus {
     int wifiReason;       // the chip's reason for the last loss (802.11 / ESP-IDF code)
     int wifiRssi;         // signal of the network at the last loss, dBm (0 = unknown)
     uint32_t wifiJoins;   // join attempts since the link was lost
+    uint32_t joinTries, joinFails; // WiFi.begin calls and failed attempts since boot (log of a network trial)
+    char ssid[33];        // network of the link when connected, "" otherwise
+    // For the Wi-Fi status window: taken when the link comes up ("" when down), signal every half second.
+    int rssiNow;          // dBm, 0 when not connected
+    int channel;
+    char bssid[18], mask[16], gateway[16], dns1[16], dns2[16];
+    char mac[18];         // this T-Deck's Wi-Fi address, once the Wi-Fi has been on
 };
 
 // Wi-Fi networks around, asked from the settings (the scan runs in the Wi-Fi task, which owns the radio).

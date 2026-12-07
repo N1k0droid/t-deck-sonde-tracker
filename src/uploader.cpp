@@ -63,12 +63,16 @@ static volatile uint32_t netResets, connSinceMs, wifiDrops, wifiJoins;
 static volatile int wifiReason, wifiRssiAtLoss, wifiRssiNow;
 static volatile bool linkUp;   // copy of status.wifiConnected for the event callback
 static volatile bool selfDrop; // this task is dropping the link on purpose: not a loss
+static char joinedSsid[33];    // network of the last WiFi.begin (this task only)
+static volatile uint32_t joinFails; // failed attempts (any loss but our own disconnect), for quick retries
+static uint32_t joinTries;          // WiFi.begin calls (this task only)
 
 // Lost link: count it and keep the chip's reason (beacon timeout, handshake, ...), to tell the network from us.
 static void onWifiEvent(arduino_event_id_t ev, arduino_event_info_t info)
 {
     if (ev != ARDUINO_EVENT_WIFI_STA_DISCONNECTED) return;
     wifiReason = info.wifi_sta_disconnected.reason;
+    if (wifiReason != WIFI_REASON_ASSOC_LEAVE) joinFails++;
     if (linkUp && !selfDrop) { // a loss, not a failed attempt nor our own disconnect
         wifiDrops++;
         wifiRssiAtLoss = wifiRssiNow;
@@ -101,8 +105,19 @@ static void setStatus(bool on, bool connected)
 {
     bool wasConnected = status.wifiConnected; // only this task writes the status
     int rssi = connected ? WiFi.RSSI() : 0;   // driver calls outside the lock
-    char ip[16] = "";
-    if (connected && !wasConnected) snprintf(ip, sizeof(ip), "%s", WiFi.localIP().toString().c_str());
+    char ip[16] = "", mask[16] = "", gw[16] = "", dns1[16] = "", dns2[16] = "", bssid[18] = "";
+    int ch = 0;
+    if (connected && !wasConnected) {
+        snprintf(ip, sizeof(ip), "%s", WiFi.localIP().toString().c_str());
+        snprintf(mask, sizeof(mask), "%s", WiFi.subnetMask().toString().c_str());
+        snprintf(gw, sizeof(gw), "%s", WiFi.gatewayIP().toString().c_str());
+        snprintf(dns1, sizeof(dns1), "%s", WiFi.dnsIP(0).toString().c_str());
+        snprintf(dns2, sizeof(dns2), "%s", WiFi.dnsIP(1).toString().c_str());
+        snprintf(bssid, sizeof(bssid), "%s", WiFi.BSSIDstr().c_str());
+        ch = WiFi.channel();
+    }
+    static char mac[18] = "";
+    if (on && !mac[0] && WiFi.getMode() != WIFI_OFF) snprintf(mac, sizeof(mac), "%s", WiFi.macAddress().c_str());
     if (connected && !wasConnected) {
         wifiJoins = 0;
         connSinceMs = millis();
@@ -115,6 +130,7 @@ static void setStatus(bool on, bool connected)
     xSemaphoreTake(lock, portMAX_DELAY);
     status.wifiOn = on;
     status.wifiConnected = connected;
+    snprintf(status.ssid, sizeof(status.ssid), "%s", connected ? joinedSsid : "");
     uint32_t ok = netOkMs;
     status.netOkS = connected && ok ? (int)((millis() - ok) / 1000) : -1;
     status.netFails = netFails;
@@ -123,8 +139,22 @@ static void setStatus(bool on, bool connected)
     status.wifiReason = wifiReason;
     status.wifiRssi = wifiRssiAtLoss;
     status.wifiJoins = wifiJoins;
-    if (!connected) status.ip[0] = 0;
-    else if (!wasConnected) snprintf(status.ip, sizeof(status.ip), "%s", ip);
+    status.joinTries = joinTries;
+    status.joinFails = joinFails;
+    status.rssiNow = connected ? rssi : 0;
+    snprintf(status.mac, sizeof(status.mac), "%s", mac);
+    if (!connected) {
+        status.ip[0] = status.mask[0] = status.gateway[0] = status.dns1[0] = status.dns2[0] = status.bssid[0] = 0;
+        status.channel = 0;
+    } else if (!wasConnected) {
+        snprintf(status.ip, sizeof(status.ip), "%s", ip);
+        snprintf(status.mask, sizeof(status.mask), "%s", mask);
+        snprintf(status.gateway, sizeof(status.gateway), "%s", gw);
+        snprintf(status.dns1, sizeof(status.dns1), "%s", dns1);
+        snprintf(status.dns2, sizeof(status.dns2), "%s", dns2);
+        snprintf(status.bssid, sizeof(status.bssid), "%s", bssid);
+        status.channel = ch;
+    }
     xSemaphoreGive(lock);
 }
 
@@ -467,7 +497,7 @@ static void scanNow()
 
 static void task(void *)
 {
-    uint32_t lastBegin = 0, lastUpload = 0;
+    uint32_t lastBegin = 0, lastUpload = 0, failsAtBegin = 0;
     WiFi.onEvent(onWifiEvent);
     bool ntpStarted = false;
     char joined[33 + 64] = ""; // network and password of the last WiFi.begin
@@ -491,18 +521,26 @@ static void task(void *)
             if (queue) xQueueReset(queue);
             ntpStarted = false;
             lastBegin = 0;
+            joined[0] = 0; // Wi-Fi off: nothing joined, the next network starts clean
             setStatus(false, false);
             continue;
         }
         char want[sizeof(joined)];
         snprintf(want, sizeof(want), "%s\n%s", c.ssid, c.pass);
-        if (lastBegin && strcmp(want, joined)) { // network changed in the settings
-            wifiDrop(false);
+        // Network changed in the settings. Not tied to lastBegin: a scan sets it to 0 while the old link stays up,
+        // and the new network was never joined (seen 07/12/2026).
+        if (joined[0] && strcmp(want, joined)) {
+            wifiDrop(true); // from a Wi-Fi switched off, as every new attempt: WiFi.begin alone may never join
+            vTaskDelay(pdMS_TO_TICKS(200));
             lastBegin = 0;
         }
         if (WiFi.status() != WL_CONNECTED) {
             setStatus(true, false);
-            if (lastBegin == 0 || millis() - lastBegin > WIFI_RETRY_MS) {
+            // A network tried on the T-Deck: again 3 s after a failure, or after 10 s without an answer. Not
+            // sooner: a range extender refused quick retries and slow attempts (07/12/2026, reason 202), while the
+            // same network joined at the first try with the normal pace.
+            uint32_t retryMs = !c.fastJoin ? WIFI_RETRY_MS : joinFails != failsAtBegin ? 3000 : 10000;
+            if (lastBegin == 0 || millis() - lastBegin > retryMs) {
                 // A new attempt starts from a Wi-Fi switched off: after some losses WiFi.begin alone never joins
                 // again (25/11/2026: "connecting" until a reboot).
                 if (lastBegin) {
@@ -511,10 +549,13 @@ static void task(void *)
                 }
                 lastBegin = millis() | 1;
                 wifiJoins++;
+                joinTries++;
                 memcpy(joined, want, sizeof(joined));
+                snprintf(joinedSsid, sizeof(joinedSsid), "%s", c.ssid);
                 WiFi.mode(WIFI_STA);
                 WiFi.setSleep(c.wifiSleep); // a setting, off by default
                 WiFi.begin(c.ssid, c.pass);
+                failsAtBegin = joinFails;
             }
             continue;
         }

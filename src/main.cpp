@@ -48,6 +48,7 @@
 #include "predserver.h"
 #endif
 #include "mapview.h"
+#include "mapdl.h"
 #include "mysondy.h"
 #include "rdzjson.h"
 #include "ble_link.h"
@@ -68,7 +69,7 @@
 #define FW_VERSION "0.96"
 // Build number of the beta: a new one for every firmware handed out, never two files with the same name
 // (user's rule, 24/11/2026). 0 = none (from 1.0.0). Shown everywhere as FW_NAME, e.g. "0.93-beta2".
-#define FW_BETA 3
+#define FW_BETA 14
 #define FW_STR2(x) #x
 #define FW_STR(x) FW_STR2(x)
 #if FW_BETA > 0
@@ -745,11 +746,17 @@ static bool aprsReady()
 static char *aprsFiFile = nullptr; // file contents (PSRAM), nullptr: the built-in texts
 static char aprsFiText[APRS_COMMENT_MAX] = "Looking for radiosondes";
 
+// A Wi-Fi network or password typed on the T-Deck is tried at once; joined, it may be saved (0 = no trial).
+static uint32_t wifiTrialMs = 0;
+static char wifiPickSsid[33] = ""; // network picked or typed on the T-Deck, applied with its password
+static bool wifiTrialDown = false; // the previous link has gone (or there was none)
+
 static void pushUploaderCfg()
 {
     UploaderCfg u = {};
     u.enabled = SH_TELEMETRY_APPROVED && cfg.shUpload;
-    u.wifiDebug = cfg.dbgServer || cfg.webUi || cfg.apps == 2 || cfg.net; // Wi-Fi on without any upload
+    // Wi-Fi on without any upload (also while the world map downloads)
+    u.wifiDebug = cfg.dbgServer || cfg.webUi || cfg.apps == 2 || cfg.net || mapdl_busy() || wifiTrialMs;
     u.shPos = posTo(POS_SH);
     u.rsPos = posTo(POS_RS);
     u.fiPos = posTo(POS_FI);
@@ -770,6 +777,7 @@ static void pushUploaderCfg()
     u.fixedMs = STA_FIX_MIN[cfg.staFix] * 60000UL;
     u.minMoveM = MIN_MOVE_M[cfg.minMove];
     snprintf(u.ssid, sizeof(u.ssid), "%s", cfg.ssid);
+    u.fastJoin = wifiTrialMs != 0;
     snprintf(u.pass, sizeof(u.pass), "%s", cfg.pass);
     snprintf(u.callsign, sizeof(u.callsign), "%s", cfg.call);
     snprintf(u.swVersion, sizeof(u.swVersion), "%s", FW_VERSION);
@@ -1769,6 +1777,16 @@ static void huntText(int x, int y, int w, uint8_t font, uint16_t color, const ch
     gfx.drawString(text, x, y, font);
 }
 
+// One line centred on the screen; the rest of the row is cleared.
+static void centerText(int y, uint8_t font, uint16_t color, const char *text)
+{
+    gfx.setTextColor(color, UI_BG);
+    gfx.setTextDatum(TC_DATUM);
+    gfx.setTextPadding(320);
+    gfx.drawString(text, 160, y, font);
+    gfx.setTextDatum(TL_DATUM);
+}
+
 // ---- Cards and status bar ----
 
 // Lists that scroll to keep the selected row visible: first row shown, and the selected row's background.
@@ -1798,6 +1816,14 @@ static void cardFrame(int x, int y, int w, int h)
     gfx.fillRoundRect(x, y, w, h, 5, UI_PANEL);
 }
 
+// Panel of a list opened over the settings page: the tab bar under it is cleared first, else its edges
+// show at the sides and in the rounded corners.
+static void popFrame()
+{
+    gfx.fillRect(0, 21, 320, 193, UI_BG);
+    cardFrame(4, 21, 312, 193);
+}
+
 static void cardText(int x, int y, int w, uint8_t font, uint16_t color, const char *text)
 {
     gfx.setTextColor(color, UI_PANEL);
@@ -1808,11 +1834,12 @@ static void cardText(int x, int y, int w, uint8_t font, uint16_t color, const ch
 // ---- A Yes / No question over any page. No is chosen until the user moves to Yes: Enter or a tap
 // outside the buttons answer No, y / n answer at once. ----
 enum { ASK_NONE, ASK_SAVE_PRESET, ASK_DELETE_PRESET, ASK_UPLOAD_SH, ASK_UPLOAD_APRS, ASK_SAVE_WIFI, ASK_DELETE_WIFI,
-       ASK_UPLOAD_APRSFI, ASK_SCAN_FOUND, ASK_UPLOAD_PS, ASK_GPS_RESET };
+       ASK_UPLOAD_APRSFI, ASK_SCAN_FOUND, ASK_UPLOAD_PS, ASK_GPS_RESET, ASK_MAPDL, ASK_MAPDL_STOP, ASK_SAVED_WIFI };
 static uint8_t askKind = ASK_NONE;
 static bool askYes = false; // the button in focus
 static char askLine1[48] = "", askLine2[160] = ""; // line 2 may hold several lines ('\n')
 static uint8_t askExtra = 0;                           // lines of line 2 after the first
+static char askAltKey = 0; // a third answer, by a key only (e.g. 'm'); 0 = none
 #define ASK_X 20
 #define ASK_Y 64
 #define ASK_W 280
@@ -1832,6 +1859,15 @@ static void askOpen(uint8_t kind, const char *line1, const char *line2)
     snprintf(askLine2, sizeof(askLine2), "%s", line2);
     askExtra = 0;
     for (const char *s = askLine2; *s; s++) askExtra += *s == '\n';
+    askAltKey = 0;
+}
+
+// The same with a third answer on a key, told in line 2; Yes in focus when yesFirst.
+static void askOpenKey(uint8_t kind, const char *line1, const char *line2, char key, bool yesFirst)
+{
+    askOpen(kind, line1, line2);
+    askAltKey = key;
+    askYes = yesFirst;
 }
 
 static void drawAsk()
@@ -2684,7 +2720,7 @@ static void savedSaveAsk()
     if (needSsid()) return;
     if (!sdOk) return setMsg("no SD card: networks are saved in wifi.txt");
     if (wifiTextFull) return setMsg("wifi.txt too big, edit it on a PC");
-    if (!wifilist_ok(cfg.ssid, cfg.pass)) return setMsg("this name cannot be saved (comma or spaces at the ends)");
+    if (!wifilist_ok(cfg.ssid, cfg.pass)) return setMsg("this name or password cannot be saved");
     char l1[48], l2[48];
     bool there = wifilist_find(wifiSaved, nWifiSaved, cfg.ssid) >= 0;
     snprintf(l1, sizeof(l1), there ? "Update \"%.22s\"?" : "Save network \"%.22s\"?", cfg.ssid);
@@ -2700,6 +2736,124 @@ static void savedSaveNow()
     int i = wifilist_find(wifiSaved, nWifiSaved, cfg.ssid);
     if (i >= 0) savedFocus = i + 1;
     setMsgf(r ? "network \"%.24s\" saved" : "network \"%.24s\" updated", cfg.ssid);
+}
+
+#define WIFI_TRIAL_MS 15000     // up to three attempts (quick ones meanwhile: fastJoin)
+#define WIFI_TRIAL_DROP_MS 3000 // the previous link may still show as connected for this long
+static char wifiPrevSsid[33] = "", wifiPrevPass[64] = ""; // the network before the trial, back on failure
+static uint32_t wifiTrialTries, wifiTrialFails; // the Wi-Fi task's counters already in the log
+
+// Before the new network is applied: what to go back to.
+static void wifiTrialKeepPrev()
+{
+    snprintf(wifiPrevSsid, sizeof(wifiPrevSsid), "%s", cfg.ssid);
+    snprintf(wifiPrevPass, sizeof(wifiPrevPass), "%s", cfg.pass);
+}
+
+// cfg has the new network (settingDone done): the "Connecting to" window, nothing else until it ends.
+static void wifiTrialStart()
+{
+    if (!cfg.ssid[0]) return;
+    wifiTrialMs = millis() | 1;
+    // The same network and password as before: no drop to wait for.
+    wifiTrialDown = !strcmp(wifiPrevSsid, cfg.ssid) && !strcmp(wifiPrevPass, cfg.pass);
+    UploaderStatus us;
+    uploader_status(&us);
+    wifiTrialTries = us.joinTries;
+    wifiTrialFails = us.joinFails;
+    logLine(logPath, "# wifi trial: started");
+    pushUploaderCfg(); // Wi-Fi on, quick attempts
+    drawUi();
+}
+
+// Failed or cancelled: the network before the trial again.
+static void wifiTrialBack(const char *why)
+{
+    wifiTrialMs = 0;
+    snprintf(cfg.ssid, sizeof(cfg.ssid), "%s", wifiPrevSsid);
+    snprintf(cfg.pass, sizeof(cfg.pass), "%s", wifiPrevPass);
+    settingDone(); // also ends the quick attempts
+    setMsgf(cfg.ssid[0] ? "%s: back to old Wi-Fi" : "%s: Wi-Fi not set", why);
+    drawUi();
+}
+
+static void wifiTrialCancel()
+{
+    logLine(logPath, "# wifi trial: cancelled");
+    wifiTrialBack("cancelled");
+}
+
+// Main loop: joined the new network -> question to save it (unless saved as it is); not in 15 s -> back.
+static void wifiTrialPoll()
+{
+    static uint32_t lastMs = 0;
+    if (!wifiTrialMs || millis() - lastMs < 500) return;
+    lastMs = millis();
+    UploaderStatus us;
+    uploader_status(&us);
+    uint32_t age = millis() - wifiTrialMs;
+    char b[80];
+    // Each attempt in the log, to see where the time goes.
+    if (us.joinTries != wifiTrialTries) {
+        wifiTrialTries = us.joinTries;
+        snprintf(b, sizeof(b), "# wifi trial: attempt at %.1f s", age / 1000.0);
+        logLine(logPath, b);
+    }
+    if (us.joinFails != wifiTrialFails) {
+        wifiTrialFails = us.joinFails;
+        snprintf(b, sizeof(b), "# wifi trial: failed at %.1f s, reason %d", age / 1000.0, us.wifiReason);
+        logLine(logPath, b);
+    }
+    if (!wifiTrialDown) {
+        if (us.wifiConnected && age < WIFI_TRIAL_DROP_MS) return drawUi();
+        wifiTrialDown = true;
+    }
+    if (us.wifiConnected && !strcmp(us.ssid, cfg.ssid)) { // joined, and to this network, not the previous one
+        wifiTrialMs = 0;
+        int k = wifilist_find(wifiSaved, nWifiSaved, cfg.ssid);
+        bool saved = k >= 0 && !strcmp(wifiSaved[k].pass, cfg.pass);
+        bool can = sdOk && !wifiTextFull && wifilist_ok(cfg.ssid, cfg.pass);
+        snprintf(b, sizeof(b), "# wifi trial: joined after %.1f s, %s", age / 1000.0,
+                 saved ? "already saved" : can ? "asking to save" : "cannot be saved");
+        logLine(logPath, b);
+        if (saved) setMsgf("Wi-Fi connected: %.20s", cfg.ssid);
+        else savedSaveAsk(); // "Save network" or "Update", No already chosen; if it cannot, it says why
+        pushUploaderCfg();   // quick attempts off
+        drawUi();
+        return;
+    }
+    if (age < WIFI_TRIAL_MS) return drawUi(); // the seconds in the window
+    int r = us.wifiReason; // 802.11 / ESP-IDF reason of the last failed attempt
+    const char *why = r == 2 || r == 15 || r == 202 || r == 204 ? "wrong password"
+                      : r == 201                                ? "network not found"
+                                                                : "no answer";
+    snprintf(b, sizeof(b), "# wifi trial: not joined in %lu s, reason %d", (unsigned long)(age / 1000), r);
+    logLine(logPath, b);
+    wifiTrialBack(why);
+}
+
+// The window over the page while a network is tried.
+static void drawWifiTrial()
+{
+    const int h = 104;
+    gfx.fillRoundRect(ASK_X - 2, ASK_Y - 2, ASK_W + 4, h + 4, 7, UI_LINE);
+    gfx.fillRoundRect(ASK_X, ASK_Y, ASK_W, h, 6, UI_PANEL);
+    gfx.setTextDatum(TC_DATUM);
+    gfx.setTextPadding(0);
+    char t[48];
+    snprintf(t, sizeof(t), "Connecting to %s", cfg.ssid);
+    fitText(t, 2, ASK_W - 16);
+    gfx.setTextColor(UI_TEXT, UI_PANEL);
+    gfx.drawString(t, ASK_X + ASK_W / 2, ASK_Y + 10, 2);
+    uint32_t age = millis() - wifiTrialMs;
+    if (age > WIFI_TRIAL_MS) age = WIFI_TRIAL_MS;
+    gfx.drawRect(ASK_X + 20, ASK_Y + 38, ASK_W - 40, 12, UI_LINE);
+    gfx.fillRect(ASK_X + 22, ASK_Y + 40, (int)((ASK_W - 44) * age / WIFI_TRIAL_MS), 8, UI_ACCENT);
+    snprintf(t, sizeof(t), "%lu s", (unsigned long)(age / 1000));
+    gfx.setTextColor(UI_LABEL, UI_PANEL);
+    gfx.drawString(t, ASK_X + ASK_W / 2, ASK_Y + 56, 2);
+    gfx.drawString("Back or tap: cancel", ASK_X + ASK_W / 2, ASK_Y + 78, 2);
+    gfx.setTextDatum(TL_DATUM);
 }
 
 // Enter on a saved network: it becomes the Wi-Fi in use.
@@ -2742,19 +2896,53 @@ static void aprsFiLoad();
 static void scanKeep(bool yes);
 static void goPage(uint8_t s);
 
+static void mapDlBegin();
+
+// A saved network picked from the scan: asked first (connect / leave / change its password).
+static char wifiAskSsid[33] = "";
+
+static void savedConnectNow(bool modify)
+{
+    if (modify) { // a new password first; tried with the network, then the question to update the saved one
+        snprintf(wifiPickSsid, sizeof(wifiPickSsid), "%s", wifiAskSsid);
+        startEdit(3);
+        wifiPassOpen = true;
+        return;
+    }
+    int k = wifilist_find(wifiSaved, nWifiSaved, wifiAskSsid);
+    wifiTrialKeepPrev();
+    snprintf(cfg.ssid, sizeof(cfg.ssid), "%s", wifiAskSsid);
+    snprintf(cfg.pass, sizeof(cfg.pass), "%s", k >= 0 ? wifiSaved[k].pass : "");
+    settingDone();
+    wifiTrialStart(); // "Wi-Fi connected" when it joins, else back to the network before
+}
+
+// The third answer, from its key.
+static void askAltAnswer()
+{
+    uint8_t k = askKind;
+    askKind = ASK_NONE;
+    askAltKey = 0;
+    if (k == ASK_SAVED_WIFI) savedConnectNow(true);
+}
+
 static void askAnswer(bool yes)
 {
     uint8_t k = askKind;
     askKind = ASK_NONE;
+    askAltKey = 0;
     if (k == ASK_SCAN_FOUND) return scanKeep(yes);
     if (!yes)
         return setMsg(k == ASK_SAVE_PRESET    ? "preset not saved"
-                      : k == ASK_SAVE_WIFI    ? "network not saved"
+                      : k == ASK_SAVE_WIFI    ? "not saved (+ save this network)"
                       : k == ASK_UPLOAD_SH    ? "SondeHub upload stays off"
                       : k == ASK_UPLOAD_APRS  ? "radiosondy.info upload stays off"
                       : k == ASK_UPLOAD_APRSFI ? "aprs.fi upload stays off"
                       : k == ASK_UPLOAD_PS    ? "prediction server stays off"
                       : k == ASK_GPS_RESET    ? "GPS unchanged"
+                      : k == ASK_MAPDL        ? "world map not downloaded"
+                      : k == ASK_MAPDL_STOP   ? "map download goes on"
+                      : k == ASK_SAVED_WIFI   ? "Wi-Fi unchanged"
                                               : "nothing changed");
     if (k == ASK_SAVE_PRESET) savePresetNow();
     else if (k == ASK_DELETE_PRESET) deletePresetNow();
@@ -2774,6 +2962,9 @@ static void askAnswer(bool yes)
         gpsFactoryReset("settings");
         setMsg("GPS reset: searching it again");
     }
+    else if (k == ASK_MAPDL) mapDlBegin();
+    else if (k == ASK_MAPDL_STOP) mapdl_cancel();
+    else if (k == ASK_SAVED_WIFI) savedConnectNow(false);
 }
 
 static void cycleSondeType()
@@ -3115,21 +3306,21 @@ static void drawUiBody();
 // tab has no digits, half the rows would lack one); the trackball and the touch screen reach every row.
 // Items keep their numbers (0-50) across the tabs.
 // Rows 44-46 exist only in the build with the prediction server; 47-49 are in both.
-#define SET_ROWS 51
+#define SET_ROWS 52
 #if PRED_SERVER
-#define SET_TAB_MAX 28
+#define SET_TAB_MAX 29
 #else
-#define SET_TAB_MAX 25
+#define SET_TAB_MAX 26
 #endif
 #define SET_TABS 4
 #define SET_VISIBLE 9
 #define SET_Y0 46
 #define SET_ROW_H 16
 static const char *const SET_TAB_NAME[SET_TABS] = {"Radio", "Network", "Display", "System"};
-static const uint8_t SET_TAB_N[SET_TABS] = {5, 25 + 3 * PRED_SERVER, 8, 10};
+static const uint8_t SET_TAB_N[SET_TABS] = {5, 26 + 3 * PRED_SERVER, 8, 10};
 static const uint8_t SET_TAB_ITEMS[SET_TABS][SET_TAB_MAX] = {
     {18, 19, 43, 17, 1},       // sonde type, preset, bandwidth, full frames, raw log
-    {25, 32, 2, 3, 11, 47, 40, 48, 49, 9, 4, 28, 5, 41, 27, 35, 36,
+    {51, 25, 32, 2, 3, 11, 47, 40, 48, 49, 9, 4, 28, 5, 41, 27, 35, 36,
 #if PRED_SERVER
      44, 45, 46, // prediction server, its URL and token
 #endif
@@ -3183,6 +3374,7 @@ static int drawQrCode(const char *text, int x, int y, int maxSide)
 #define ABOUT_REPO "github.com/N1k0droid/t-deck-sonde-tracker"
 #define ABOUT_REPO_URL "https://github.com/N1k0droid/t-deck-sonde-tracker"
 static bool aboutOpen = false;
+static bool wifiStatOpen = false; // Wi-Fi status window over the settings
 static bool shInfoOpen = false; // SondeHub not approved yet: how to help, QR to the document
 static bool presetOpen = false; // preset list over the settings page
 static bool tzOpen = false;     // time zone list over the settings page
@@ -3213,13 +3405,48 @@ static int wifiN = -1; // -1 scanning, -2 failed
 static WifiNet wifiNets[WIFI_SCAN_MAX];
 
 #define WIFI_ROWS 9
+#define WIFI_RESCAN_MS 10000 // list open: a new scan this long after the last one ended
+
+static bool wifiScanning = false;
+static uint32_t wifiScanEndMs = 0;
 
 static void wifiScan()
 {
     wifiOpen = true;
     wifiFocus = 0;
     wifiN = -1;
+    wifiScanning = true;
     uploader_scan_start();
+}
+
+// The list shown takes the scan's result when it ends; during a new scan the previous list stays, and the focus
+// stays on the same network (the order follows the signal). True when the list changed.
+static bool wifiScanTake()
+{
+    static WifiNet got[WIFI_SCAN_MAX];
+    int n = uploader_scan_result(got, WIFI_SCAN_MAX);
+    if (n == -1 || !wifiScanning) return false;
+    wifiScanning = false;
+    wifiScanEndMs = millis();
+    char focused[33] = "";
+    if (wifiFocus >= 0 && wifiFocus < wifiN) snprintf(focused, sizeof(focused), "%s", wifiNets[wifiFocus].ssid);
+    if (n < 0 && wifiN > 0) return false; // a refresh failed: the networks found stay
+    if (n > 0) memcpy(wifiNets, got, sizeof(WifiNet) * n);
+    wifiN = n;
+    for (int i = 0; focused[0] && i < n; i++)
+        if (!strcmp(wifiNets[i].ssid, focused)) wifiFocus = i;
+    return true;
+}
+
+// Main loop: the list open and nothing asked over it -> scanned again every few seconds.
+static void wifiScanPoll()
+{
+    if (!wifiOpen || askKind || textEditing || wifiTrialMs) return;
+    if (wifiScanTake()) return drawUi();
+    if (!wifiScanning && millis() - wifiScanEndMs > WIFI_RESCAN_MS) {
+        wifiScanning = true;
+        uploader_scan_start();
+    }
 }
 
 // The chosen network replaces the typed name; a protected one asks its password at once (Enter alone keeps it).
@@ -3227,10 +3454,25 @@ static void wifiScan()
 // asks it in its own field).
 static bool wifiPick(int i, bool askPass = true, const char *pass = nullptr)
 {
-    wifiN = uploader_scan_result(wifiNets, WIFI_SCAN_MAX); // the scan may have ended since the last redraw
+    wifiScanTake(); // the scan may have ended since the last redraw
     if (i < 0 || i >= wifiN) return false;
     wifiOpen = false;
     const WifiNet &w = wifiNets[i];
+    if (askPass && w.secure && wifilist_find(wifiSaved, nWifiSaved, w.ssid) >= 0) {
+        // Already saved: no password to type, unless the user wants to change it.
+        snprintf(wifiAskSsid, sizeof(wifiAskSsid), "%s", w.ssid);
+        char l1[48];
+        snprintf(l1, sizeof(l1), "Saved network \"%.18s\"", w.ssid);
+        askOpenKey(ASK_SAVED_WIFI, l1, "Connect with its saved password?\nPress \"m\" to type a new password", 'm', true);
+        return true;
+    }
+    if (askPass && w.secure) { // not saved: nothing changes until its password is typed
+        snprintf(wifiPickSsid, sizeof(wifiPickSsid), "%s", w.ssid);
+        startEdit(3);
+        wifiPassOpen = true;
+        return true;
+    }
+    if (askPass) wifiTrialKeepPrev(); // an open network: tried at once
     bool same = !strcmp(cfg.ssid, w.ssid);
     snprintf(cfg.ssid, sizeof(cfg.ssid), "%s", w.ssid);
     if (!w.secure) {
@@ -3242,12 +3484,11 @@ static bool wifiPick(int i, bool askPass = true, const char *pass = nullptr)
         snprintf(cfg.pass, sizeof(cfg.pass), "%s", k >= 0 ? wifiSaved[k].pass : "");
     }
     settingDone();
-    if (!w.secure) setMsgf("Wi-Fi: %.24s (open)", w.ssid);
-    else if (!askPass) setMsgf(pass ? "Wi-Fi: %.24s" : "Wi-Fi: %.24s, now the password", w.ssid);
-    else {
-        startEdit(3);
-        wifiPassOpen = true;
+    if (!w.secure) {
+        setMsgf("Wi-Fi: %.24s (open)", w.ssid);
+        if (askPass) wifiTrialStart();
     }
+    else setMsgf(pass ? "Wi-Fi: %.24s" : "Wi-Fi: %.24s, now the password", w.ssid);
     return true;
 }
 
@@ -3333,8 +3574,55 @@ static const char *const SET_NAME[SET_ROWS] = {"Frame sound",    "Raw frame log"
 #else
                                                , "", "", ""
 #endif
-                                               , "Wi-Fi power save", "Near radius", "Landed radius", "GPS reset"
+                                               , "Wi-Fi power save", "Near radius", "Landed radius", "GPS reset",
+                                               "Wi-Fi status"
 };
+
+// Wi-Fi signal in words and colour: the settings row and the Wi-Fi status window.
+static const char *wifiSignalWord(int rssi)
+{
+    return rssi >= -60 ? "good" : rssi >= -70 ? "fair" : rssi >= -80 ? "weak" : "very weak";
+}
+static uint16_t wifiSignalColor(int rssi)
+{
+    return rssi >= -60 ? UI_GOOD : rssi >= -70 ? UI_ACCENT : rssi >= -80 ? UI_WARN : UI_BAD;
+}
+
+// Wi-Fi status window: network, signal, the whole IP set-up and this T-Deck's MAC address, kept up to date.
+static void drawWifiStat()
+{
+    UploaderStatus st;
+    uploader_status(&st);
+    popFrame();
+    gfx.setTextPadding(0);
+    gfx.setTextColor(UI_ACCENT, UI_PANEL);
+    gfx.drawString("Wi-Fi status", 14, 25, 2);
+    char b[48];
+    int y = 44;
+    auto row = [&](const char *label, uint16_t col, const char *v) {
+        char t[48];
+        snprintf(t, sizeof(t), "%s", v && v[0] ? v : "-");
+        fitText(t, 2, 212); // a long network name or two DNS servers stay in the window
+        cardText(14, y, 80, 2, UI_LABEL, label);
+        cardText(96, y, 214, 2, col, t);
+        y += 17;
+    };
+    row("Network", UI_TEXT, cfg.ssid[0] ? cfg.ssid : "not set");
+    bool up = st.wifiConnected;
+    row("State", !st.wifiOn ? UI_DIM : up ? UI_GOOD : UI_WARN,
+        !cfg.ssid[0] ? "no network" : !st.wifiOn ? "off (no feature needs it)" : up ? "connected" : "connecting");
+    if (up) snprintf(b, sizeof(b), "%d dBm  %s", st.rssiNow, wifiSignalWord(st.rssiNow));
+    row("Signal", up ? wifiSignalColor(st.rssiNow) : UI_DIM, up ? b : "");
+    row("IP", UI_TEXT, up ? st.ip : "");
+    row("Mask", UI_TEXT, up ? st.mask : "");
+    row("Gateway", UI_TEXT, up ? st.gateway : "");
+    if (up && strcmp(st.dns2, "0.0.0.0") && st.dns2[0]) snprintf(b, sizeof(b), "%s  %s", st.dns1, st.dns2);
+    else snprintf(b, sizeof(b), "%s", up ? st.dns1 : "");
+    row("DNS", UI_TEXT, b);
+    if (up) snprintf(b, sizeof(b), "%s  ch %d", st.bssid, st.channel);
+    row("Router", UI_DIM, up ? b : "");
+    row("MAC", UI_TEXT, st.mac);
+}
 
 // Value of every settings row, through val(item, colour, text): drawn by drawSettings, sent by /api/settings.
 static void settingsValues(const std::function<void(int, uint16_t, const char *)> &val)
@@ -3356,6 +3644,9 @@ static void settingsValues(const std::function<void(int, uint16_t, const char *)
     snprintf(b, sizeof(b), "%.18s", cfg.ssid[0] ? cfg.ssid : "not set");
     val(2, cfg.ssid[0] ? UI_DIM : UI_LABEL, b);
     val(3, cfg.pass[0] ? UI_DIM : UI_LABEL, cfg.pass[0] ? "change" : "set");
+    // Only the state, in the colours of every row (on: accent, the rest dim); the details in its window.
+    val(51, st.wifiConnected ? UI_ACCENT : UI_DIM,
+        !cfg.ssid[0] ? "no network" : !st.wifiOn ? "off" : st.wifiConnected ? "connected" : "connecting");
     val(25, UI_ACCENT, "search");
     if (nWifiSaved) snprintf(b, sizeof(b), "%d saved", nWifiSaved);
     val(32, nWifiSaved ? UI_DIM : UI_LABEL, nWifiSaved ? b : "none");
@@ -3500,17 +3791,21 @@ static void drawSettings()
         drawAbout();
         return bottomLine("About   -   any key or tap: close", UI_LABEL);
     }
+    if (wifiStatOpen) {
+        drawWifiStat();
+        return bottomLine("Wi-Fi   -   any key or tap: close", UI_LABEL);
+    }
     if (shInfoOpen) {
         drawShInfo();
         return bottomLine("SondeHub   -   any key or tap: close", UI_LABEL);
     }
     if (wifiPassOpen) {
-        cardFrame(4, 21, 312, 193);
+        popFrame();
         gfx.setTextPadding(0);
         gfx.setTextColor(UI_LABEL, UI_PANEL);
         gfx.drawString("Password of", 14, 48, 2);
         char t[40];
-        snprintf(t, sizeof(t), "%.32s", cfg.ssid);
+        snprintf(t, sizeof(t), "%.32s", wifiPickSsid[0] ? wifiPickSsid : cfg.ssid);
         fitText(t, 4, 290);
         gfx.setTextColor(UI_TEXT, UI_PANEL);
         gfx.drawString(t, 14, 68, 4);
@@ -3524,9 +3819,9 @@ static void drawSettings()
         return bottomLine("Enter: save   Esc: back to the list", UI_LABEL);
     }
     if (wifiOpen) {
-        int n = uploader_scan_result(wifiNets, WIFI_SCAN_MAX);
-        wifiN = n;
-        cardFrame(4, 21, 312, 193);
+        wifiScanTake();
+        int n = wifiN;
+        popFrame();
         if (n <= 0) {
             gfx.setTextPadding(0);
             gfx.setTextColor(UI_LABEL, UI_PANEL);
@@ -3554,7 +3849,7 @@ static void drawSettings()
         return bottomLine(n > 0 ? "Enter: use this network   Back: close" : "Back: close", UI_LABEL);
     }
     if (savedOpen) {
-        cardFrame(4, 21, 312, 193);
+        popFrame();
         int nr = nWifiSaved + 1;
         if (savedFocus >= nr) savedFocus = nr - 1;
         int top = listTop(savedFocus, SAVED_ROWS);
@@ -3592,7 +3887,7 @@ static void drawSettings()
                           UI_LABEL);
     }
     if (tzOpen) {
-        cardFrame(4, 21, 312, 193);
+        popFrame();
         int top = listTop(tzFocus, TZ_ROWS);
         for (int r = 0; r < TZ_ROWS && top + r < TZ_ZONE_COUNT; r++) {
             int i = top + r, y = POP_Y0 + r * POP_ROW_H;
@@ -3610,7 +3905,7 @@ static void drawSettings()
         return bottomLine("winter time; DST in the next row", UI_LABEL);
     }
     if (presetOpen) {
-        cardFrame(4, 21, 312, 193);
+        popFrame();
         int top = listTop(presetFocus, PRESET_ROWS);
         int act = activePreset();
         for (int r = 0; r < PRESET_ROWS && top + r < nPresetRows; r++) {
@@ -3739,6 +4034,108 @@ static void drawQr()
     cardText(cx, 196, 320 - cx, 1, UI_LABEL, "Back: map");
 }
 
+// ---- World map download (mapdl): button on the map page when /maps has no tiles, then a progress page ----
+#define MAPDL_BTN_X 60
+#define MAPDL_BTN_Y 130
+#define MAPDL_BTN_W 200
+#define MAPDL_BTN_H 32
+static char mapDlLast[48] = ""; // why the last download ended without a map, "" = none
+
+static bool mapDlButtonHit(const InputEvent &e)
+{
+    return e.x >= MAPDL_BTN_X && e.x < MAPDL_BTN_X + MAPDL_BTN_W && e.y >= MAPDL_BTN_Y - 6 &&
+           e.y < MAPDL_BTN_Y + MAPDL_BTN_H + 6;
+}
+
+// The button only asks: the download starts from the Yes of the question.
+static void mapDlAsk()
+{
+    const char *why = mapdl_check(sdOk, cfg.ssid[0] != 0);
+    if (why) return setMsg(why);
+    askOpen(ASK_MAPDL, "Download the world map?",
+            "Basic map, the whole world (zoom 0-6)\n8.5 MB from GitHub, needs Wi-Fi\nRadio paused during the download");
+}
+
+static void mapDlBegin()
+{
+    char ua[40];
+    snprintf(ua, sizeof(ua), "T-Deck-SondeTracker/%s", FW_NAME);
+    mapDlLast[0] = 0;
+    logLine(logPath, "# map download: start");
+    mapdl_start(ua);
+    pushUploaderCfg(); // Wi-Fi on for the download
+}
+
+static void mapDlStopAsk()
+{
+    askOpen(ASK_MAPDL_STOP, "Stop the map download?", "The files written so far are deleted");
+}
+
+static void drawMapDlButton()
+{
+    gfx.fillRoundRect(MAPDL_BTN_X, MAPDL_BTN_Y, MAPDL_BTN_W, MAPDL_BTN_H, 5, UI_ACCENT);
+    gfx.setTextDatum(MC_DATUM);
+    gfx.setTextPadding(0);
+    gfx.setTextColor(UI_BG, UI_ACCENT);
+    gfx.drawString("Download world map", 160, MAPDL_BTN_Y + MAPDL_BTN_H / 2, 2);
+    gfx.setTextColor(UI_LABEL, UI_BG);
+    gfx.drawString("Basic map of the whole world:", 160, MAPDL_BTN_Y + 48, 2);
+    gfx.drawString("coasts, borders, lakes (8.5 MB)", 160, MAPDL_BTN_Y + 64, 2);
+    gfx.setTextDatum(TL_DATUM);
+}
+
+static void drawMapDl()
+{
+    MapDlInfo i;
+    mapdl_info(&i);
+    char b[64];
+    huntText(2, 2, 320, 2, UI_ACCENT, "WORLD MAP DOWNLOAD");
+    uint32_t done = 0, total = 1;
+    if (i.stopping) {
+        snprintf(b, sizeof(b), i.state == MAPDL_STOP ? "Stopping..." : "Removing the files written...");
+    } else if (i.state == MAPDL_CLEAN) {
+        snprintf(b, sizeof(b), "Preparing the SD card...");
+    } else if (i.state == MAPDL_WIFI) {
+        snprintf(b, sizeof(b), "Connecting to Wi-Fi...");
+    } else if (i.state == MAPDL_GET) {
+        snprintf(b, sizeof(b), "Downloading %.1f / %.1f MB", i.got / 1048576.0, i.total / 1048576.0);
+        done = i.got, total = i.total;
+    } else {
+        snprintf(b, sizeof(b), "Unpacking %lu / %lu files", (unsigned long)i.files, (unsigned long)i.filesTotal);
+        done = i.files, total = i.filesTotal;
+    }
+    centerText(44, 2, UI_TEXT, b);
+    gfx.drawRect(10, 66, 300, 16, UI_LINE);
+    if (total && done) gfx.fillRect(12, 68, (int)(296.0f * (done > total ? total : done) / total), 12, UI_ACCENT);
+    snprintf(b, sizeof(b), "%lu s", (unsigned long)i.elapsedS);
+    centerText(88, 2, UI_LABEL, b);
+    centerText(120, 2, UI_WARN, "Radio paused: no sonde reception");
+    centerText(150, 2, UI_DIM, "Basic map, the whole world (zoom 0-6)");
+    centerText(180, 2, UI_LABEL, i.stopping ? "" : "Tap or click the trackball to stop");
+}
+
+// The main loop while the map downloads: SD steps, keys and the debug server only (radio paused).
+static void mapDlEnd(int r)
+{
+    if (r > 0) {
+        mapOk = mapview_begin(&tft, sdOk);
+        logLine(logPath, mapOk ? "# map download: world map installed" : "# map download: installed, map not readable");
+        setMsg(mapOk ? "world map installed" : "map installed, not readable");
+    } else {
+        snprintf(mapDlLast, sizeof(mapDlLast), "%s", mapdl_error());
+        char b[96];
+        snprintf(b, sizeof(b), "# map download: ended, %s", mapDlLast);
+        logLine(logPath, b);
+        setMsg(strcmp(mapDlLast, "stopped") ? "map download failed" : "map download stopped");
+    }
+    pushUploaderCfg(); // Wi-Fi back as the settings want it
+    applyRadio(true);
+    drawUi();
+    lastUi = millis();
+}
+
+static void mapDlLoop();
+
 static void drawMap()
 {
     char b[96];
@@ -3751,10 +4148,16 @@ static void drawMap()
     if (!mapOk) {
         huntText(2, 2, 320, 2, UI_ACCENT, "MAP");
         snprintf(b, sizeof(b), "not available: %s", mapview_error());
-        huntText(2, 40, 320, 2, UI_WARN, b);
-        huntText(2, 70, 320, 2, UI_DIM, "Put PNG tiles on the SD card as");
-        huntText(2, 88, 320, 2, UI_DIM, "/maps/<zoom>/<x>/<y>.png and restart.");
-        huntText(2, 106, 320, 2, UI_DIM, "See the README, Offline map.");
+        centerText(40, 2, UI_WARN, b);
+        centerText(70, 2, UI_DIM, "Put PNG tiles on the SD card as");
+        centerText(88, 2, UI_DIM, "/maps/<zoom>/<x>/<y>.png and restart.");
+        if (mapDlLast[0]) {
+            snprintf(b, sizeof(b), "last try: %s", mapDlLast);
+            centerText(106, 2, UI_WARN, b);
+        } else {
+            centerText(106, 2, UI_DIM, "See the README, Offline map.");
+        }
+        if (mapview_no_tiles()) drawMapDlButton();
         bottomLine("map not available", UI_LABEL);
         return;
     }
@@ -4082,8 +4485,9 @@ static void drawUi()
     navText[0] = 0;
     navColor = UI_LABEL;
     drawUiBody();
-    if (!scanning) drawNavBar();
+    if (!scanning && !mapdl_busy()) drawNavBar();
     if (askKind) drawAsk();
+    if (wifiTrialMs) drawWifiTrial();
     // Map just zoomed or recentred: show it only once complete, not while tiles fill in.
     if (screen == SCR_MAP && !qrMode && !scanning && mapOk && mapview_pending() > 0 && millis() - mapChangeMs < MAP_HOLD_MS) {
         pushHeld++;
@@ -4109,7 +4513,8 @@ static void drawUi()
 
 static void drawUiBody()
 {
-    if (scanning) drawScan();
+    if (mapdl_busy()) drawMapDl();
+    else if (scanning) drawScan();
     else if (screen == SCR_MAP) drawMap();
     else if (screen == SCR_HUNT) drawHunt();
     else if (screen == SCR_APPROACH) drawApproach();
@@ -4174,16 +4579,22 @@ static void setTarget(const String &text)
 // ---- Settings ----
 
 // Text fields: empty input keeps the old value, a single '-' clears it.
-static void applyText()
+// fromDevice: typed on the T-Deck (a Wi-Fi password is then tried in the "Connecting to" window); the web
+// page sets its rows as they are.
+static void applyText(bool fromDevice = true)
 {
     String in = textInput;
     in.trim();
-    if (in.length() == 0) return;
+    bool picked = fromDevice && editKind == 3 && wifiPickSsid[0]; // a new network: an empty password is a try too
+    if (in.length() == 0 && !picked) return;
     if (in == "-") in = "";
     if (editKind == 2) {
         if (in.length() > 32) return setMsg("Wi-Fi name too long");
         snprintf(cfg.ssid, sizeof(cfg.ssid), "%s", in.c_str());
     } else if (editKind == 3) {
+        if (fromDevice) wifiTrialKeepPrev();
+        if (picked) snprintf(cfg.ssid, sizeof(cfg.ssid), "%s", wifiPickSsid);
+        wifiPickSsid[0] = 0;
         snprintf(cfg.pass, sizeof(cfg.pass), "%s", in.c_str());
     } else if (editKind == 8) { // '-' goes back to the default
         if (in.length() >= sizeof(cfg.dbgPass)) return setMsg("web password: up to 23 characters");
@@ -4209,6 +4620,7 @@ static void applyText()
     if (!aprsReady()) cfg.aprsUp = cfg.aprsFi = false; // a new callsign needs its own passcode
     settingDone();
     setMsg("saved");
+    if (fromDevice && editKind == 3) wifiTrialStart(); // tried now, then the question to save it
 }
 
 static void settingsToggle(int item);
@@ -4341,6 +4753,10 @@ static void settingsAction(int item)
     if (item == 50) return askGpsReset();
     if (item == 20) {
         aboutOpen = true;
+        return;
+    }
+    if (item == 51) {
+        wifiStatOpen = true;
         return;
     }
     if (item == 15) {
@@ -4576,7 +4992,7 @@ static void enterPage(uint8_t s)
 {
     screen = s;
     qrMode = 0;
-    aboutOpen = shInfoOpen = presetOpen = presetFromKey = tzOpen = wifiOpen = savedOpen = false;
+    aboutOpen = shInfoOpen = wifiStatOpen = presetOpen = presetFromKey = tzOpen = wifiOpen = savedOpen = false;
     if (s == SCR_MAP) mapChangeMs = millis(); // entering the map: show it once its tiles are in
     apPeak = -140;
 }
@@ -4603,8 +5019,8 @@ static void goBack()
         presetOpen = false;
         if (!presetFromKey) return;
         presetFromKey = false;
-    } else if (aboutOpen || shInfoOpen) {
-        aboutOpen = shInfoOpen = false;
+    } else if (aboutOpen || shInfoOpen || wifiStatOpen) {
+        aboutOpen = shInfoOpen = wifiStatOpen = false;
         return;
     }
     if (nearBack()) return;
@@ -4765,14 +5181,24 @@ static void handleKey(char k)
         fieldActionMs = millis();
     }
     if (screenLocked) return setMsg("locked: hold the trackball 1.5 s");
+    if (wifiTrialMs) { // a network being tried: only cancelling
+        if (k == 0x08 || k == 0x1B) wifiTrialCancel();
+        return;
+    }
     if (askKind) { // y / n answer at once; Enter takes the button in focus (No unless moved); Back is No
         if (k == 'y' || k == 'Y') askAnswer(true);
         else if (k == 'n' || k == 'N' || k == 0x08 || k == 0x1B) askAnswer(false);
+        else if (askAltKey && (k == askAltKey || k == toupper(askAltKey))) askAltAnswer();
         else if (k == '\r' || k == '\n') askAnswer(askYes);
         return;
     }
-    if (aboutOpen || shInfoOpen) {
-        aboutOpen = shInfoOpen = false;
+    if (mapdl_busy()) { // only stopping it: Enter or Back
+        if (k == '\r' || k == '\n' || k == 0x08 || k == 0x1B) mapDlStopAsk();
+        else setMsg("map download: tap to stop");
+        return;
+    }
+    if (aboutOpen || shInfoOpen || wifiStatOpen) {
+        aboutOpen = shInfoOpen = wifiStatOpen = false;
         return;
     }
     if (tzOpen) {
@@ -4825,11 +5251,22 @@ static void handleKey(char k)
             textInput += k;
         }
         if (!textEditing) wifiPassOpen = false;
+        if (!wifiPassOpen) wifiPickSsid[0] = 0; // closed without a password: nothing changed
         return;
     }
     if (textEditing) {
         if (k == '\r' || k == '\n') {
-            if (editKind == 1) {
+            bool passNext = false;
+            if (editKind == 2 && textInput.length() && textInput != "-") {
+                // A Wi-Fi name: its password next, both applied and tried together.
+                String in = textInput;
+                in.trim();
+                if (in.length() > 32) setMsg("Wi-Fi name too long");
+                else if (in.length()) {
+                    snprintf(wifiPickSsid, sizeof(wifiPickSsid), "%s", in.c_str());
+                    passNext = true;
+                }
+            } else if (editKind == 1) {
                 setTarget(textInput);
             } else if (editKind == 6) {
                 textEditing = false; // before the question opens over the page
@@ -4855,6 +5292,10 @@ static void handleKey(char k)
                 }
             }
             textEditing = false;
+            if (passNext) {
+                startEdit(3);
+                wifiPassOpen = true;
+            }
         } else if (k == 0x08) {
             if (textInput.length()) textInput.remove(textInput.length() - 1);
             else {
@@ -4983,6 +5424,10 @@ static void handleInput(const InputEvent &e)
     }
     if (e.type == IN_HOLD) return setLocked(!screenLocked); // trackball held 1.5 s: lock / unlock
     if (screenLocked) return setMsg("locked: hold the trackball 1.5 s");
+    if (wifiTrialMs) { // a network being tried: only cancelling
+        if (e.type == IN_TAP || e.type == IN_LONG) wifiTrialCancel();
+        return;
+    }
     if (askKind) {
         if (e.type == IN_LEFT || e.type == IN_RIGHT || e.type == IN_UP || e.type == IN_DOWN) askYes = !askYes;
         else if (e.type == IN_SELECT) askAnswer(askYes);
@@ -4992,8 +5437,12 @@ static void handleInput(const InputEvent &e)
         }
         return;
     }
-    if (aboutOpen || shInfoOpen) {
-        aboutOpen = shInfoOpen = false;
+    if (mapdl_busy()) {
+        if (e.type == IN_SELECT || e.type == IN_TAP || e.type == IN_LONG) mapDlStopAsk();
+        return;
+    }
+    if (aboutOpen || shInfoOpen || wifiStatOpen) {
+        aboutOpen = shInfoOpen = wifiStatOpen = false;
         return;
     }
     if (wifiOpen) {
@@ -5029,6 +5478,7 @@ static void handleInput(const InputEvent &e)
             if (wifiPassOpen) wifiOpen = true; // the password box goes back to the networks found
             else setMsg("input cancelled");
             wifiPassOpen = false;
+            wifiPickSsid[0] = 0;
         }
         return;
     }
@@ -5063,6 +5513,8 @@ static void handleInput(const InputEvent &e)
                 settingsAction(SET_TAB_ITEMS[setTab][r]);
         } else if (screen == SCR_MAP && qrMode) {
             return qrNext();
+        } else if (screen == SCR_MAP && !mapOk && mapview_no_tiles() && mapDlButtonHit(e)) {
+            return mapDlAsk();
         } else if (screen == SCR_MAP && e.x < QR_BTN_X + MAP_BTN + 6 && e.y < QR_BTN_Y + MAP_BTN + 6) {
             return qrNext();
         } else if (screen == SCR_MAP && mapOk && e.x >= MAP_BTN_X - 6) {
@@ -5097,7 +5549,10 @@ static void handleInput(const InputEvent &e)
             if (e.type == IN_SELECT || dx) qrNext();
             return;
         }
-        if (!mapOk) return;
+        if (!mapOk) {
+            if (e.type == IN_SELECT && mapview_no_tiles()) mapDlAsk(); // the download button
+            return;
+        }
         if (e.type == IN_SELECT) {
             mapChangeMs = millis();
             return mapview_cycle_center();
@@ -5430,6 +5885,20 @@ static void statusText(Print &o)
     o.printf("STATUS fw=%s screen=%u scanning=%d editing=%d freq=%.3f radio=%d sd=%d sd_dir=%s kb=%d locked=%d autolock_s=%u\n",
              FW_NAME, (unsigned)screen, scanning, textEditing, cfg.freq, radioOk, sdOk, sdDir, kbOk, screenLocked,
              AUTOLOCK_S[cfg.autoLock]);
+    {
+        MapDlInfo md;
+        mapdl_info(&md);
+        o.printf("STATUS mapdl state=%s got=%lu total=%lu files=%lu/%lu s=%lu last=%s\n", mapdl_state_name(md.state),
+                 (unsigned long)md.got, (unsigned long)md.total, (unsigned long)md.files, (unsigned long)md.filesTotal,
+                 (unsigned long)md.elapsedS, mapDlLast[0] ? mapDlLast : "-");
+    }
+    {
+        UploaderStatus ws;
+        uploader_status(&ws);
+        o.printf("STATUS wifitrial on=%d age_s=%lu down=%d joined_this=%d\n", wifiTrialMs != 0,
+                 wifiTrialMs ? (unsigned long)((millis() - wifiTrialMs) / 1000) : 0UL, wifiTrialDown,
+                 ws.wifiConnected && !strcmp(ws.ssid, cfg.ssid));
+    }
     o.printf("STATUS slow");
     for (const SlowStep &st : slowSteps)
         if (st.ms) o.printf(" %s=%lums@%lus", st.name, (unsigned long)st.ms, (unsigned long)((millis() - st.atMs) / 1000));
@@ -7734,7 +8203,7 @@ static const char *settingKind(int item)
 #endif
     case 12: case 25: case 32: return "list";
     case 19: return "radio";
-    case 20: case 14: return "info";
+    case 20: case 14: case 51: return "info";
     default: return "action";
     }
 }
@@ -7808,7 +8277,7 @@ static void apiSetting()
         } else {
             editKind = item == 39 ? 8 : item == 45 ? 9 : item == 46 ? 10 : (uint8_t)item;
             textInput = t;
-            applyText();
+            applyText(false);
             textEditing = false;
         }
     } else if (!strcmp(k, "action")) {
@@ -7850,6 +8319,7 @@ static void apiList()
         o.add("]}");
     } else if (l == "wifi") {
         if (web.hasArg("scan")) {
+            wifiScanning = true; // wifiPick takes its result
             uploader_scan_start();
             return web.send(200, "text/plain", "OK\n");
         }
@@ -7951,7 +8421,9 @@ static void pollDebugServer()
         announced = true;
         String ip = WiFi.localIP().toString();
         logLine(logPath, (String("# web server on http://") + ip + "/").c_str());
-        setMsg((String(cfg.webUi ? "web: http://" : "debug: http://") + ip + (cfg.webUi ? "/" : "/debug")).c_str());
+        // Not over a fresh message (e.g. why a Wi-Fi just tried was left): the address is in the log anyway.
+        if (millis() - uiMsgMs > 8000)
+            setMsg((String(cfg.webUi ? "web: http://" : "debug: http://") + ip + (cfg.webUi ? "/" : "/debug")).c_str());
     }
     if (!cfg.dbgServer && !cfg.webUi) announced = false;
     if (!want && webRunning) {
@@ -8215,10 +8687,34 @@ void setup()
     esp_task_wdt_add(nullptr);
 }
 
+static void mapDlLoop()
+{
+    crumb("map download");
+    int r = mapdl_step();
+    crumb("web");
+    pollDebugServer();
+    uint32_t now = millis();
+    if (now - lastKeys > 40) {
+        lastKeys = now;
+        if (pollKeys()) {
+            drawUi();
+            lastUi = now;
+        }
+    }
+    if (r) return mapDlEnd(r);
+    battPoll();
+    dimPoll();
+    if (now - lastUi > 300) {
+        drawUi();
+        lastUi = now;
+    }
+}
+
 void loop()
 {
     loopSeq++;
     esp_task_wdt_reset();
+    if (mapdl_busy()) return mapDlLoop(); // radio paused: the SD card and the SPI bus are the download's
     crumb("gps");
     pollGps();
     audio_poll();
@@ -8245,6 +8741,8 @@ void loop()
     appsPoll();
     crumb("net");
     netPoll();
+    wifiTrialPoll();
+    wifiScanPoll();
     crumb("gps aid");
     gpsAidPoll();
     crumb("net app");

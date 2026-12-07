@@ -46,6 +46,8 @@ struct MapScene {
 // Allocates sprite and tile cache; false when PSRAM or the /maps folder is missing (see mapview_error).
 bool mapview_begin(TFT_eSPI *tft, bool sdOk);
 const char *mapview_error();
+// After a failed mapview_begin: the SD card works but /maps has no tiles (missing, or no zoom folder).
+bool mapview_no_tiles();
 // Composes the map and copies it to the top of dst (the full-screen canvas).
 void mapview_draw(const MapScene &s, TFT_eSprite *dst);
 // Decodes at most one missing tile from SD (blocking, a few hundred ms). True when a redraw is useful.

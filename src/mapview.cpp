@@ -40,6 +40,7 @@ static int nMissing = 0, missingNext = 0;
 static uint32_t stampCounter = 0;
 static const char *error = "map not started";
 static bool ready = false;
+static bool noTiles = false; // the SD card is there but /maps has no tiles: the world map can be downloaded
 static int zoom = 13;
 static bool userZoom = false; // manual zoom overrides the automatic fit
 static uint8_t centerMode = MAPC_FIT;
@@ -275,29 +276,34 @@ static void findDefaultCentre()
 bool mapview_begin(TFT_eSPI *t, bool sdOk)
 {
     tft = t;
+    noTiles = false;
     if (!sdOk) {
         error = "no SD card";
         return false;
     }
     if (!SD.exists("/maps")) {
         error = "no /maps folder on the SD card";
+        noTiles = true;
         return false;
     }
     if (!psramFound()) {
         error = "no PSRAM";
         return false;
     }
+    // Called again after the world map was downloaded: what is already allocated stays.
     for (int i = 0; i < TILE_CACHE; i++) {
-        cache[i].px = (uint16_t *)ps_malloc(TILE_BYTES);
+        if (!cache[i].px) cache[i].px = (uint16_t *)ps_malloc(TILE_BYTES);
         if (!cache[i].px) {
             error = "not enough memory for the tile cache";
             return false;
         }
         cache[i].used = false;
     }
-    spr = new TFT_eSprite(tft);
-    spr->setColorDepth(16);
-    if (!spr->createSprite(MAPVIEW_W, MAPVIEW_H)) {
+    if (!spr) {
+        spr = new TFT_eSprite(tft);
+        spr->setColorDepth(16);
+    }
+    if (!spr->created() && !spr->createSprite(MAPVIEW_W, MAPVIEW_H)) {
         error = "not enough memory for the map";
         return false;
     }
@@ -311,6 +317,7 @@ bool mapview_begin(TFT_eSPI *t, bool sdOk)
     }
     if (tileZoomMax < 0) {
         error = "/maps has no zoom folders (0..17)";
+        noTiles = true;
         return false;
     }
     if (zoom > tileZoomMax) zoom = tileZoomMax;
@@ -319,6 +326,8 @@ bool mapview_begin(TFT_eSPI *t, bool sdOk)
     ready = true;
     return true;
 }
+
+bool mapview_no_tiles() { return noTiles; }
 
 const char *mapview_error()
 {

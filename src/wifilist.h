@@ -13,7 +13,10 @@
 //   HomeNet,my password          name, comma, password (split at the first comma)
 //   Phone hotspot,               an open network: nothing after the comma (or no comma)
 //
-// Spaces around the name and the password are dropped.
+//   " Cafe, bar ",pass           in double quotes: a name with a comma or spaces at its ends ("" = one quote);
+//   Cafe," pass "                 the same for a password with spaces at its ends or starting with a quote
+//
+// Spaces around a plain name and password are dropped.
 
 #define WIFI_SAVED_MAX 24
 #define WIFI_FILE_MAX 4096
@@ -25,7 +28,8 @@ struct SavedNet {
 
 // Parses the whole file; returns the number of networks (lines that cannot be read are skipped).
 int wifilist_parse(const char *text, SavedNet *out, int max);
-// True when the name and password can be written in the file and read back the same.
+// True when the name and password can be written in the file and read back the same (any but too long or
+// with a line break).
 bool wifilist_ok(const char *ssid, const char *pass);
 // Writes ssid,pass in text (capacity cap): the line of the same name is replaced, otherwise one is added.
 // Returns 0 replaced, 1 added, -1 refused (not wifilist_ok, list or file full).
