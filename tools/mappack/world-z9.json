@@ -1,0 +1,12 @@
+{
+  "workdir": "mapwork",
+  "output": "mapwork/maps-world-z9",
+  "drop_uniform": true,
+  "keep_all_to": 6,
+  "sources": {
+    "planet9": { "pmtiles": "$TDECK_PLANET", "maxzoom": 9 }
+  },
+  "layers": [
+    { "name": "world", "source": "planet9", "bbox": [-85, -180, 85, 180], "zoom": [0, 9] }
+  ]
+}

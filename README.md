@@ -362,7 +362,7 @@ The T-Deck reads the map from the SD card, split into 256-pixel PNG tiles in the
 Where a tile is missing, the T-Deck enlarges the one from the lower zoom level. It is therefore best to prepare a layered map, with little detail over large areas and full detail only in your hunting area.
 
 ### Ready-made maps
-I have prepared two ready-made maps, in the [Maps release](https://github.com/N1k0droid/t-deck-sonde-tracker/releases/tag/maps-2026-12): the whole world up to zoom 6 (about 9 MB, a good first test) and Italy up to zoom 12 (149 MB, with the main roads). Download one, extract it and copy the `maps` folder to the root of the SD card. The world map can also be downloaded directly from the T-Deck, with the button on the Map page. For dirt tracks in your hunting area you can add more detail with the script below.
+I have prepared three ready-made maps, in the [Maps release](https://github.com/N1k0droid/t-deck-sonde-tracker/releases/tag/maps-2026-12): the whole world up to zoom 6 (about 9 MB, a good first test), the whole world up to zoom 9 (609 MB, with main roads, towns and villages everywhere) and Italy up to zoom 12 (149 MB, with the main roads). Download one, extract it and copy the `maps` folder to the root of the SD card. To combine them, copy a world map first and then the Italy one into the same folder. The zoom 9 world map holds about 118,000 files and takes about 3.7 GB on the SD card, so a card reader on the PC is the quickest way to copy it. The small world map can also be downloaded directly from the T-Deck, with the button on the Map page. For local roads (or dirt tracks) in your hunting area you can add more detail by generating new maps with the script below.
 
 ### Requirements
 - Docker running (Docker Desktop on Windows or Mac).
