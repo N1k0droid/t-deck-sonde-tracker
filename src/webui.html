@@ -23,7 +23,7 @@ grid-template-areas:"d d d d d d d d c c c c" "a a a a v v v v h h h h" "s s s s
 @media(max-aspect-ratio:1/1){.hg{grid-template-columns:repeat(6,minmax(0,1fr));grid-template-rows:1.5fr 1fr 1.1fr 1fr;grid-template-areas:"d d d d c c" "a a v v h h" "s s s s s s" "g g g m m m"}}
 .q{container-type:size;display:flex;flex-direction:column}.q>div{flex:1;min-height:0;display:flex;flex-direction:column;justify-content:center}
 .big{font-size:min(46cqh,23cqw);line-height:1;white-space:nowrap;font-variant-numeric:tabular-nums}
-.mid{font-size:min(24cqh,13cqw);white-space:nowrap;font-variant-numeric:tabular-nums}
+.mid{font-size:min(24cqh,13cqw);white-space:nowrap;font-variant-numeric:tabular-nums}.mid.msg{font-size:min(16cqh,6.5cqw);white-space:normal}
 .num{font-size:min(46cqh,26cqw);line-height:1.05;white-space:nowrap;font-variant-numeric:tabular-nums}
 u{text-decoration:none;color:var(--dim);font-size:.42em;margin-left:.3em}
 .sm{color:var(--dim);font-size:min(15cqh,5.5cqw,1rem);font-family:ui-monospace,Consolas,monospace;white-space:nowrap}
@@ -119,14 +119,15 @@ nav{overflow-x:auto;scrollbar-width:none}nav::-webkit-scrollbar{display:none}nav
 <div class=prog id=fprog hidden><i></i><span></span></div><div class=scroll id=ft></div></div></section>
 </main>
 <footer><span id=clk></span><span id=bm></span><a id=dbg href=/debug hidden>debug</a></footer>
-<div class=ov id=ask hidden><div class=pop><p id=a1></p><p class=sm id=a2></p><div class=btns><button class=pri onclick=ans(0)>No</button><button onclick=ans(1)>Yes</button></div></div></div>
+<div class=ov id=ask hidden><div class=pop><p id=a1></p><p class=sm id=a2></p><div class=btns><button id=ay onclick=ans(1)>Yes</button><button id=an class=pri onclick=ans(0)>No</button></div></div></div>
 <div class=ov id=dlg hidden><div class=pop><small id=dt></small><div class=scroll id=db></div><div class=btns id=dc><button onclick=closeDlg()>Close</button></div></div></div>
 <script>
 const SHDOC='{{SH_DOC_URL}}',$=i=>document.getElementById(i),TYPES=['AUTO','RS41','DFM','M10/M20','iMet54'],CD=['N','NE','E','SE','S','SW','W','NW'],
 SRC={radio:'received',net:'from SondeHub',memory:'last known',manual:'manual target'},TABS='hmrnagisf',PER=['3 h','12 h','24 h','7 days'];
 let SDD='/',S=null,tab='h',P=null,SD=null,stab=0,thIdx=-1,LM=null,mk={},fitDone=0,mc='b',tg=-1,tn=0,mBusy=0,dir='/',note='',noteT=0,busy=0,nPoll=0;
 const AC={method:'POST',headers:{'X-TDeck':'1'}};
-const get=(u,o)=>fetch(u,o).then(r=>r.ok?r:r.text().then(t=>{throw new Error(t.trim()||'error '+r.status)}));
+// Web interface turned off on the T-Deck (403 "web interface off"): one try every 30 s instead of every poll.
+let OFF=0;const get=(u,o)=>OFF&&Date.now()-OFF<30000?Promise.reject(new Error('web interface off (T-Deck settings, System tab)')):fetch(u,o).then(r=>{if(r.ok){OFF=0;return r}return r.text().then(t=>{t=t.trim();if(r.status==403&&t.startsWith('web interface off'))OFF=Date.now();throw new Error(t||'error '+r.status)})});
 const js=u=>get(u).then(r=>r.json());
 const f=(x,d)=>x==null||isNaN(x)?'-':Number(x).toFixed(d);
 const esc=s=>String(s).replace(/[&<>'"]/g,c=>'&#'+c.charCodeAt(0)+';');
@@ -144,16 +145,16 @@ TYPES.forEach((t,i)=>{const b=document.createElement('button');b.textContent=t;b
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>go(b.dataset.t));
 function go(t){tab=t;document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('sel',b.dataset.t==t));
 for(const x of TABS)$(x).hidden=x!=t;if(t=='m')mapOpen();if(t=='r')loadP();if(t=='n')shLoad();if(t=='s')loadS();if(t=='f')ls(dir);if(typeof tabOpen=='function')tabOpen(t);try{localStorage.tdTab=t}catch(e){}}
-let pIn=0,setG=-1;function poll(){if(busy||pIn||document.hidden)return;pIn=1;nPoll++;js('/api/state').finally(()=>pIn=0).then(s=>{S=s;if(s.sddir)SDD=s.sddir;if(s.theme!=thIdx)theme(s.theme);show()}).catch(()=>{txt('sid','T-Deck not reachable');$('led').className=''})}
+let pIn=0,setG=-1;function poll(){if(busy||pIn||document.hidden)return;pIn=1;nPoll++;js('/api/state').finally(()=>pIn=0).then(s=>{S=s;if(s.sddir)SDD=s.sddir;if(s.theme!=thIdx)theme(s.theme);show()}).catch(()=>{txt('sid',OFF?'web interface off on the T-Deck':'T-Deck not reachable');$('led').className=''})}
 function theme(i){js('/api/theme').then(t=>{thIdx=i;for(const k in t)document.documentElement.style.setProperty('--'+k,t[k]);if(LM)mapRecolor()}).catch(()=>{})}
 function show(){const s=S,o=s.sonde;$('led').className=o.frame_age>=0&&o.frame_age<5?'on':'';txt('sf',f(s.freq,3));txt('sid',o.have?o.id:'');
 txt('sup',[s.up.rs?'RS':'',s.up.fi?'FI':''].filter(x=>x).join(' '));txt('sfl',[s.scan?'SCAN':'',s.sd?'SD':'','G'+s.gps.sats].filter(x=>x).join(' '));
 $('sbat').style.width=s.batt+'%';$('sbat').style.background=s.batt<20?css('bad'):'';txt('clk',s.time);$('dbg').hidden=!s.debug;
-$('ask').hidden=!s.ask.open;txt('a1',s.ask.l1);txt('a2',s.ask.l2);
+$('ask').hidden=!s.ask.open;txt('a1',s.ask.l1);txt('a2',s.ask.l2);$('ay').classList.toggle('pri',!!s.ask.yes);$('an').classList.toggle('pri',!s.ask.yes);
 if(s.tdist!=null){const d=s.tdist,k=d>=1000;txt('hd',k?f(d/1000,d<10000?2:1):f(d,0));txt('hdu',k?'km':'m');
-txt('hb',`${f(s.tbrg,0)} ${cd(s.tbrg)}`+(s.to=='sonde'&&s.elev!=null?`  elev ${s.elev>=0?'+':''}${f(s.elev,0)}°`:''));
+$('hb').classList.remove('msg');txt('hb',`${f(s.tbrg,0)} ${cd(s.tbrg)}`+(s.to=='sonde'&&s.elev!=null?`  elev ${s.elev>=0?'+':''}${f(s.elev,0)}°`:''));
 const up=s.hdg>=0;$('ndl').setAttribute('transform',`rotate(${up?s.tbrg-s.hdg:s.tbrg})`);$('ndl').style.display='';txt('cmode',up?'AHEAD':'N UP')}
-else{txt('hd','-');txt('hdu','');txt('hb',!o.have?(s.wait||'no sonde yet'):s.gps.fix?'':'waiting for my GPS fix');$('ndl').style.display='none';txt('cmode','')}
+else{txt('hd','-');txt('hdu','');$('hb').classList.add('msg');txt('hb',!o.have?(s.wait||'no sonde yet'):s.gps.fix?'':'waiting for my GPS fix');$('ndl').style.display='none';txt('cmode','')}
 txt('hsrc',s.to=='land'?'to landing':s.to=='srv'?'to '+(s.tag||'server')+' landing':o.have?SRC[o.src]||o.src:'');
 [...$('hnv').children].forEach(b=>b.classList.toggle('sel',b.dataset.v==s.nav));$('hnsrv').hidden=!s.srvok&&s.nav!='srv';if(s.tag)txt('hnsrv','To '+s.tag);
 txt('hmu',s.mute?'Sound on':'Sound off');$('lkp').setAttribute('d',s.locked?'M8 11V7a4 4 0 0 1 8 0v4':'M8 11V7a4 4 0 0 1 7.5-2');$('lk').title=s.locked?'T-Deck keys locked: tap to unlock':'Lock the T-Deck keys';
@@ -204,8 +205,8 @@ $('nqo').onclick=()=>{shq=$('nq').value.trim().toUpperCase();shSum()};$('nq').on
 html('nbar',shk=='landed'?`<span class=sm>last</span><span class="btns seg" id=npp>${PER.map((p,i)=>`<button data-p=${i} class="${i==shp?'sel':''}">${p}</button>`).join('')}</span>`:'');
 if(shk=='landed')$('npp').onclick=e=>{const b=e.target.closest('button');if(b){shp=+b.dataset.p;shLoad()}};
 js('/api/sh?l='+shk+(shk=='landed'?'&p='+shp:'')).then(d=>{shD=d;if(!d.net){txt('nst','Internet via Wi-Fi is off: turn it on in Settings, Network.');html('nl','');return}
-if(!d.ready){txt('nst',d.time?'asking SondeHub...':'waiting for the time from the internet...');return}
-if(shk=='launches'){txt('nst',d.rows.length?'next launches within 400 km':'no launch sites nearby');
+if(!d.ready){txt('nst',!d.time?'waiting for the time from the internet...':d.pos?'asking SondeHub...':'waiting for a position (GPS or a sonde)');return}
+if(shk=='launches'){txt('nst',(d.rows.length?'next launches within 400 km':'no launch sites nearby')+(d.denied?(d.model?' - landings from the wind model (Open-Meteo)':' - predictions not available (SondeHub)'):''));
 html('nl',d.rows.map(x=>`<div class=li data-i=${x.i}><span>${ut(x.time)}  ${esc(x.site)}</span><em class="r sm">${f(x.km,0)} km${x.land?' &rarr; landing':''}</em></div>`).join(''));return}
 txt('nst',`${d.rows.length} ${shk=='near'?'sondes in the last 3 h':'landed in the last '+PER[d.p]}, updated ${ago(d.age)} ago`+(d.follow?`  -  following ${d.follow}`:''));
 html('nl',d.rows.map(x=>`<div class=li data-s="${esc(x.s)}"><span class="${x.s==d.follow?'good':shk=='near'&&x.vv<-1.5?'warn':''}">${esc(x.s)}</span><em class="sm ty">${esc(x.t)}</em><em class="r">${x.d!=null?km(x.d)+' '+cd(x.b):''}</em><em class=sm style=min-width:9em;text-align:right>${f(x.alt,0)} m ${x.vv>=0?'+':''}${f(x.vv,1)}  ${ago(x.age)}</em></div>`).join('')||'<div class=sm>none</div>')}).catch(e=>say(e.message))}
@@ -223,7 +224,7 @@ d.land?`<div class=li>Predicted landing<em class="r pred">${f(d.land[0],5)} ${f(
 html('nl',p.join(''));$('nst2').onclick=()=>act('shtarget&s='+encodeURIComponent(d.s));if($('nbk'))$('nbk').onclick=()=>{shDet=0;shLast='';shLoad()}}).catch(e=>say(e.message))}
 function shLaunch(i){const x=shD.rows.find(y=>y.i==i);if(!x)return;
 openDlg(x.site,`<p>${ut(x.time)}  ${f(x.f,3)} MHz, ${f(x.km,0)} km</p><p class=sm>burst ${f(x.burst,0)} m, ascent ${f(x.asc,1)} m/s, descent ${f(x.desc,1)} m/s</p>`+
-(x.land?`<p class=pred>predicted landing ${f(x.land[0],4)} ${f(x.land[1],4)} at ${ut(x.land[2])}</p><div class=btns><button class=pri id=nlo>Make it my target</button>${nav(x.land[0],x.land[1])}</div>`:`<p class=sm>${x.tried?'no prediction for this launch':'prediction on its way...'}</p>`));
+(x.land?`<p class=pred>predicted landing${x.model?' (wind model)':''} ${f(x.land[0],4)} ${f(x.land[1],4)} at ${ut(x.land[2])}</p><div class=btns><button class=pri id=nlo>Make it my target</button>${nav(x.land[0],x.land[1])}</div>`:`<p class=sm>${x.tried?'no prediction for this launch':'prediction on its way...'}</p>`));
 if(x.land)$('nlo').onclick=()=>{closeDlg();act('shtarget&t='+x.time)}}
 function setF(){const v=$('rf').value;if(v)act('freq&v='+v);$('rf').value='';$('rf').blur()}
 $('rf').onkeydown=e=>{if(e.key=='Enter')setF()};

@@ -265,56 +265,64 @@ int sh_parse_sondes(const char *body, size_t len, ShSonde *out, int max)
     return n;
 }
 
-bool sh_parse_prediction(const char *body, size_t len, const char *serial, ShPrediction *out, char *scratch,
-                         size_t scratchLen)
+// Trajectory [{time,lat,lon,alt}, ...]: SH_TRAJ_MAX evenly spaced points (always the last = landing).
+static bool trajectory(JSpan traj, ShPrediction *out)
+{
+    JIter ti;
+    JSpan pt;
+    int total = 0;
+    if (!json_begin(ti, traj) || ti.close != ']') return false;
+    while (json_next(ti, nullptr, pt)) total++;
+    if (!total) return false;
+    json_begin(ti, traj);
+    int idx = 0, kept = 0;
+    int slots = total < SH_TRAJ_MAX ? total : SH_TRAJ_MAX;
+    // Point j of the kept ones is the input point j * (total - 1) / (slots - 1): first and last included.
+    auto target = [&](int j) { return slots > 1 ? (int)((long)j * (total - 1) / (slots - 1)) : 0; };
+    while (json_next(ti, nullptr, pt)) {
+        bool last = idx == total - 1;
+        if (kept < slots && idx == target(kept)) {
+            out->lat[kept] = (float)json_get_num(pt, "lat", 0);
+            out->lon[kept] = (float)json_get_num(pt, "lon", 0);
+            kept++;
+        }
+        if (last) {
+            out->landLat = json_get_num(pt, "lat", 0);
+            out->landLon = json_get_num(pt, "lon", 0);
+            out->landTime = (uint32_t)json_get_num(pt, "time", 0);
+        }
+        idx++;
+    }
+    out->n = kept;
+    out->ok = true;
+    return true;
+}
+
+// true/false or 1/0.
+static bool flag(JSpan obj, const char *key)
+{
+    JSpan v;
+    if (!json_get(obj, key, v)) return false;
+    return (v.e - v.p >= 4 && !strncmp(v.p, "true", 4)) || json_num(v, 0) != 0;
+}
+
+bool sh_parse_ws_prediction(const char *body, size_t len, const char *serial, ShPrediction *out)
 {
     memset(out, 0, sizeof(*out));
+    JSpan obj = json_span(body, len), data;
     JIter it;
-    if (!json_begin(it, json_span(body, len)) || it.close != ']') return false;
-    JSpan el;
-    while (json_next(it, nullptr, el)) {
-        char veh[12];
-        json_get_str(el, "vehicle", veh, sizeof(veh));
-        if (serial && serial[0] && strcmp(veh, serial)) continue;
-        snprintf(out->vehicle, sizeof(out->vehicle), "%s", veh);
-        out->descending = json_get_num(el, "descending", 0) != 0;
-        out->landed = json_get_num(el, "landed", 0) != 0;
-        JSpan data;
-        if (!json_get(el, "data", data)) return false;
-        int dl = json_str(data, scratch, scratchLen);
-        // A cut trajectory would make a point in mid flight the landing: no prediction rather than a wrong one.
-        if (dl <= 0 || dl >= (int)scratchLen - 1) return false;
-        // Trajectory: count the points, then keep SH_TRAJ_MAX evenly spaced ones (always the last).
-        JSpan traj = json_span(scratch, dl), pt;
-        JIter ti;
-        int total = 0;
-        if (!json_begin(ti, traj)) return false;
-        while (json_next(ti, nullptr, pt)) total++;
-        if (!total) return false;
-        json_begin(ti, traj);
-        int idx = 0, kept = 0;
-        int slots = total < SH_TRAJ_MAX ? total : SH_TRAJ_MAX;
-        // Point j of the kept ones is the input point j * (total - 1) / (slots - 1): first and last included.
-        auto target = [&](int j) { return slots > 1 ? (int)((long)j * (total - 1) / (slots - 1)) : 0; };
-        while (json_next(ti, nullptr, pt)) {
-            bool last = idx == total - 1;
-            if (kept < slots && idx == target(kept)) {
-                out->lat[kept] = (float)json_get_num(pt, "lat", 0);
-                out->lon[kept] = (float)json_get_num(pt, "lon", 0);
-                kept++;
-            }
-            if (last) {
-                out->landLat = json_get_num(pt, "lat", 0);
-                out->landLon = json_get_num(pt, "lon", 0);
-                out->landTime = (uint32_t)json_get_num(pt, "time", 0);
-            }
-            idx++;
-        }
-        out->n = kept;
-        out->ok = true;
-        return true;
+    if (!json_begin(it, obj) || it.close != '}') return false;
+    char ser[12];
+    json_get_str(obj, "serial", ser, sizeof(ser));
+    if (!ser[0] || (serial && serial[0] && strcmp(ser, serial))) return false;
+    if (!json_get(obj, "data", data) || !trajectory(data, out)) {
+        memset(out, 0, sizeof(*out));
+        return false;
     }
-    return false;
+    snprintf(out->vehicle, sizeof(out->vehicle), "%s", ser);
+    out->descending = flag(obj, "descending");
+    out->landed = flag(obj, "landed");
+    return true;
 }
 
 long sh_near_query_m(double lat, double lon, long radiusM, bool haveFollow, double fLat, double fLon)

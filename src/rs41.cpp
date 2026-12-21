@@ -71,12 +71,10 @@ void rs41_raw_to_frame(const uint8_t *raw, int nRaw, bool invert, uint8_t *frame
     }
 }
 
-#ifdef HOST_TEST
 void rs41_frame_to_raw(const uint8_t *frame, int len, uint8_t *raw)
 {
     for (int p = 0; p < len; p++) raw[p] = rs41_bitrev(frame[p] ^ MASK[p % 64]);
 }
-#endif
 
 // Maps frame index to (codeword, symbol position); returns false for header bytes.
 static bool frameToCw(int i, int *cw, int *pos)

@@ -22,13 +22,12 @@ void ubx_checksum(const uint8_t *msg, size_t len, uint8_t *ckA, uint8_t *ckB)
     *ckB = b;
 }
 
-// Header (sync, class MGA 0x13, id INI 0x40, length), payload already in place, checksum.
-static size_t finish(uint8_t *out, uint16_t payloadLen)
+size_t ubx_frame(uint8_t *out, uint8_t cls, uint8_t id, uint16_t payloadLen)
 {
     out[0] = 0xB5;
     out[1] = 0x62;
-    out[2] = 0x13;
-    out[3] = 0x40;
+    out[2] = cls;
+    out[3] = id;
     put_le16(out + 4, payloadLen);
     size_t len = 8 + payloadLen;
     ubx_checksum(out, len, &out[len - 2], &out[len - 1]);
@@ -55,7 +54,7 @@ size_t ubx_mga_ini_time_utc(uint8_t *out, uint32_t unixTime, uint16_t accSec)
     put_le32(p + 12, 0);      // ns
     put_le16(p + 16, accSec); // tAccS
     put_le32(p + 20, 0);      // tAccNs
-    return finish(out, 24);
+    return ubx_frame(out, 0x13, 0x40, 24); // MGA-INI
 }
 
 size_t ubx_mga_ini_pos_llh(uint8_t *out, double lat, double lon, double heightM, uint32_t accM)
@@ -68,20 +67,10 @@ size_t ubx_mga_ini_pos_llh(uint8_t *out, double lat, double lon, double heightM,
     put_le32(p + 8, (uint32_t)(int32_t)lround(lon * 1e7));
     put_le32(p + 12, (uint32_t)(int32_t)lround(heightM * 100.0));
     put_le32(p + 16, accM > 40000000u ? 4000000000u : accM * 100u);
-    return finish(out, 20);
+    return ubx_frame(out, 0x13, 0x40, 20); // MGA-INI
 }
 
-size_t ubx_mga_dbd_poll(uint8_t *out)
-{
-    out[0] = 0xB5;
-    out[1] = 0x62;
-    out[2] = 0x13;
-    out[3] = 0x80;
-    out[4] = 0;
-    out[5] = 0;
-    ubx_checksum(out, UBX_MGA_DBD_POLL_LEN, &out[6], &out[7]);
-    return UBX_MGA_DBD_POLL_LEN;
-}
+size_t ubx_mga_dbd_poll(uint8_t *out) { return ubx_frame(out, 0x13, 0x80, 0); }
 
 bool UbxReader::feed(uint8_t c)
 {

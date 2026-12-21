@@ -20,6 +20,8 @@ size_t ubx_mga_ini_time_utc(uint8_t *out, uint32_t unixTime, uint16_t accSec);
 size_t ubx_mga_ini_pos_llh(uint8_t *out, double lat, double lon, double heightM, uint32_t accM);
 // Fletcher checksum over class, id, length and payload (bytes 2 .. len-3 of a message).
 void ubx_checksum(const uint8_t *msg, size_t len, uint8_t *ckA, uint8_t *ckB);
+// Header (sync, class, id, length) and checksum around a payload already at out + 6. Returns the length.
+size_t ubx_frame(uint8_t *out, uint8_t cls, uint8_t id, uint16_t payloadLen);
 
 // Navigation database: UBX-MGA-DBD (class 0x13, id 0x80). An empty one asks the receiver to dump its
 // database (ephemeris, almanac...) as a series of MGA-DBD messages; sent back unchanged after a power-off

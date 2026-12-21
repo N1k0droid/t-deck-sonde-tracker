@@ -43,9 +43,21 @@ static TypeRadio radioOf(uint8_t t)
 int Capture::pktLen() const { return radioOf(ctype).payload; }
 float Capture::byteUs() const { return 8e6f / radioOf(ctype).baud; }
 
-static SxPacketCfg packetCfg(uint8_t type)
+// RS41 with a shorter lock (bench): the chip looks for the last syncBytes of the word and its preamble
+// detector is preDetect. The word still ends where it did, so the frame bytes stay where they were.
+static TypeRadio radioUsed(uint8_t t, uint8_t syncBytes, uint8_t preDetect)
 {
-    TypeRadio r = radioOf(type);
+    TypeRadio r = radioOf(t);
+    if (t == ST_RS41 && syncBytes >= 4 && syncBytes < r.syncLen) {
+        r.sync += r.syncLen - syncBytes;
+        r.syncLen = syncBytes;
+    }
+    if (t == ST_RS41) r.preambleDetect = preDetect;
+    return r;
+}
+
+static SxPacketCfg packetCfg(const TypeRadio &r)
+{
     SxPacketCfg c;
     c.preambleDetect = r.preambleDetect;
     c.syncBits = (uint8_t)(r.syncLen * 8);
@@ -53,20 +65,26 @@ static SxPacketCfg packetCfg(uint8_t type)
     return c;
 }
 
-void Capture::configure(uint8_t type, double freqMhz, uint8_t bwCode, bool invert)
+// Fast families keep a wider filter than the one asked for.
+static uint8_t bwFor(const TypeRadio &r, uint8_t bwCode)
 {
-    inv = invert;
-    ctype = type > ST_AUTO && type < ST_COUNT ? type : ST_RS41;
-    TypeRadio r = radioOf(ctype);
-    radio.standby();
-    radio.setFrequency(freqMhz);
-    uint8_t sync[8];
     if (r.minBwKhz > 0) {
         uint8_t wide = Sx1262::bwCodeFromKhz(r.minBwKhz);
         for (int i = 0; i < Sx1262::BW_COUNT; i++)
             if (Sx1262::BW_CODE[i] == bwCode && Sx1262::BW_KHZ[i] < r.minBwKhz) bwCode = wide;
     }
-    radio.setGfsk(r.baud, 2400, bwCode);
+    return bwCode;
+}
+
+void Capture::configure(uint8_t type, double freqMhz, uint8_t bwCode, bool invert)
+{
+    inv = invert;
+    ctype = type > ST_AUTO && type < ST_COUNT ? type : (uint8_t)ST_RS41;
+    TypeRadio r = radioUsed(ctype, rsSync, rsPre);
+    radio.standby();
+    radio.setFrequency(freqMhz);
+    uint8_t sync[8];
+    radio.setGfsk(r.baud, 2400, bwFor(r, bwCode));
     for (int i = 0; i < r.syncLen; i++) sync[i] = invert ? (uint8_t)~r.sync[i] : r.sync[i];
     radio.setSyncWord(sync, r.syncLen);
     radio.setIrq(SX_IRQ_RX_DONE | SX_IRQ_SYNC_VALID | SX_IRQ_PREAMBLE | SX_IRQ_TIMEOUT,
@@ -74,10 +92,19 @@ void Capture::configure(uint8_t type, double freqMhz, uint8_t bwCode, bool inver
     arm();
 }
 
+void Capture::retune(double freqMhz, uint8_t bwCode)
+{
+    TypeRadio r = radioUsed(ctype, rsSync, rsPre);
+    radio.standby();
+    radio.setFrequencyFast(freqMhz);
+    radio.setGfsk(r.baud, 2400, bwFor(r, bwCode));
+    arm();
+}
+
 void Capture::arm()
 {
     radio.standby();
-    radio.setPacket(packetCfg(ctype));
+    radio.setPacket(packetCfg(radioUsed(ctype, rsSync, rsPre)));
     radio.setBufferBase(0, 0);
     radio.clearIrq(SX_IRQ_ALL);
     radio.setRxSingle();

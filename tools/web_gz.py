@@ -1,6 +1,6 @@
 # Before every build: the web page (src/webui.html) gzip-compressed into <build>/gen/webui_gz.h, so the T-Deck
 # sends about a quarter of the bytes and the radio loop stops for less time. {{FW_NAME}} and {{SH_DOC_URL}} in the
-# page take the values of main.cpp. The header is generated, never edited by hand.
+# page take the values of src/version.h and of the firmware sources (SH_DOC_URL). The header is generated, never edited by hand.
 import gzip
 import os
 import re
@@ -8,7 +8,7 @@ import re
 Import("env")  # noqa: F821  (PlatformIO)
 
 ROOT = env.subst("$PROJECT_DIR")  # noqa: F821
-SRC = os.path.join(ROOT, "src", "main.cpp")
+SRC_DIR = os.path.join(ROOT, "src")
 PAGE = os.path.join(ROOT, "src", "webui.html")
 GEN = os.path.join(env.subst("$BUILD_DIR"), "gen")  # noqa: F821  (outside src: never published)
 OUT = os.path.join(GEN, "webui_gz.h")
@@ -17,13 +17,14 @@ env.Append(CPPPATH=[GEN])  # noqa: F821
 
 
 def build():
-    s = open(SRC, encoding="utf-8").read()
+    s = "".join(open(os.path.join(SRC_DIR, f), encoding="utf-8").read()
+                for f in sorted(os.listdir(SRC_DIR)) if f.endswith((".h", ".cpp")))
     ver = re.search(r'#define FW_VERSION "([^"]+)"', s).group(1)
     beta = int(re.search(r"#define FW_BETA (\d+)", s).group(1))
     name = ver + ("-beta%d" % beta if beta else "")
     flags = os.environ.get("PLATFORMIO_BUILD_FLAGS", "")
     if "PRED_SERVER_ALLOW_HTTP=1" in flags:
-        name += "-test"  # as FW_NAME in main.cpp
+        name += "-test"  # as FW_NAME in app.h
     doc = re.search(r'#define SH_DOC_URL "([^"]+)"', s).group(1)
     page = open(PAGE, encoding="utf-8").read()
     page = page.replace("{{FW_NAME}}", name).replace("{{SH_DOC_URL}}", doc)

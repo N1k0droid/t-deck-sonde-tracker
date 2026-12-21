@@ -68,11 +68,12 @@ Di solito, per farlo si usano un ricevitore dedicato e uno smartphone con un'app
 
 - Riceve e decodifica le radiosonde Vaisala RS41, Graw DFM-06/09/17, Meteomodem M10/M20 e InterMet iMet-54.
 - Mostra posizione, quota e velocità della sonda, insieme alla distanza e alla direzione da seguire per raggiungerla.
-- Stima il punto di atterraggio in base ai venti misurati dalla sonda durante il volo.
+- Stima il punto di atterraggio in base ai venti misurati dalla sonda durante il volo e, con internet, ai venti del modello meteo sotto la sonda e alla quota del terreno.
 - Visualizza su mappe offline la tua posizione, quella della sonda, la traccia del volo e il punto di atterraggio previsto.
 - Ti aiuta nella ricerca a terra con un indicatore acustico che varia in base all'intensità del segnale ricevuto.
 - Cerca automaticamente le sonde di cui non conosci la frequenza, passando prima dai preset e poi all'intera banda 400–406 MHz.
 - Registra le tracce sulla scheda SD in formato CSV e permette di esportarle in KML per Google Earth.
+- Conserva le impostazioni quando installi una nuova versione, con una copia e un backup sulla scheda SD.
 
 Con uno smartphone o una connessione Wi-Fi puoi inoltre:
 
@@ -106,6 +107,9 @@ Se provi il firmware, puoi condividere risultati, segnalare problemi o proporre 
 
 > [!NOTE]
 > Il T-Deck standard, senza "Plus", non dispone di GPS integrato. Il firmware funziona anche su questo modello, ma la tua posizione non è disponibile.
+
+> [!NOTE]
+> Le versioni a 868 e 915 MHz ricevono comunque le sonde, perché il chip radio è lo stesso, ma il loro circuito d'antenna è accordato su un'altra banda. Ho misurato la versione a 868 MHz a 404,5 MHz: il segnale arriva circa 18 dB più debole che sulla 433, cioè in campo libero circa un ottavo della distanza. Il firmware resta utilizzabile per una sonda ancora accesa, in campo libero o a breve distanza; una buona antenna per 400–406 MHz aiuta. La versione a 915 MHz non l'ho provata.
 
 ## Installazione
 Scarica il firmware dalla pagina [Releases](https://github.com/N1k0droid/t-deck-sonde-tracker/releases). Le immagini beta hanno il nome `t-deck-sonde-tracker-v-<versione>-beta<n>.bin`, per esempio `t-deck-sonde-tracker-v-0.96-beta2.bin`. Le versioni 0.x sono beta; dalla 1.0.0 il nome diventa `t-deck-sonde-tracker-v-<versione>.bin`.
@@ -155,6 +159,9 @@ Sostituisci il nome di esempio con quello del file scaricato. Le versioni preced
 
 > [!TIP]
 > Puoi trovare le frequenze dei lanci vicini su [SondeHub](https://tracker.sondehub.org) oppure nella pagina Nearby del T-Deck, con una connessione internet.
+
+### Quando installi una nuova versione
+Al primo avvio di ogni nuova versione il T-Deck chiede "Keep your settings?", con Yes già scelto. Yes le conserva: se l'installazione le ha cancellate, come fa un flash completo dal browser o con esptool, il T-Deck le rilegge da `settings.txt` sulla scheda SD e si riavvia. No riporta le impostazioni di fabbrica, dopo una seconda domanda che elenca cosa si perde; reti salvate, mappe e registri restano.
 
 ## Wi-Fi e pagina web
 Il Wi-Fi permette di usare le funzioni online, come le informazioni di SondeHub, la sincronizzazione dell'ora e l'invio dei dati, e permette inoltre di controllare il T-Deck dal browser.
@@ -265,7 +272,7 @@ Mostra lo stato del ricevitore GPS: fix 2D o 3D oppure ricerca in corso, satelli
 La pagina ha quattro schede, selezionabili con un tocco o con i tasti 1–4:
 - Near: sonde in volo nelle ultime 3 ore entro 300 km; la distanza si cambia in Near radius (Settings > Network). La sonda che segui resta nell'elenco anche quando è più lontana. Quelle in discesa sono in arancione, quella seguita in verde. Un tocco su una sonda la imposta come bersaglio e sintonizza la radio sulla sua frequenza; un tocco sulla sonda già seguita interrompe l'inseguimento.
 - Landed: voli atterrati entro 400 km, distanza modificabile in Landed radius (Settings > Network), nelle ultime 3 ore, 12 ore, 24 ore o 7 giorni, con il punto di atterraggio. Dai dettagli di un volo puoi impostare quel punto come bersaglio.
-- Launches: lanci programmati dalle stazioni vicine, con l'atterraggio previsto. L'intervallo di tempo considerato dipende da Launch predictions (Settings > Network), 24 ore di default; i lanci vengono calcolati all'apertura della scheda.
+- Launches: lanci programmati dalle stazioni vicine, con l'atterraggio previsto. L'intervallo di tempo considerato dipende da Launch predictions (Settings > Network), 24 ore di default; i lanci vengono calcolati all'apertura della scheda. Se SondeHub non dà la previsione, il T-Deck calcola l'atterraggio da solo con i venti del modello meteo (Open-Meteo), indicato con "wind model".
 - Search: ricerca di una sonda per numero di serie, per esempio `X1422184`. Per scrivere il seriale clicca o tocca il riquadro, oppure premi Enter; Esc annulla.
 <br clear="right">
 
@@ -287,7 +294,7 @@ Le impostazioni sono descritte nella sezione seguente.
 ## Impostazioni
 <img src="docs/img/settings.png" width="320" align="right">
 
-Le impostazioni sono divise in quattro schede: Radio, Network, Display e System. Per cambiare scheda usa il trackball a sinistra e a destra, la barra spaziatrice o un tocco sul nome della scheda. Seleziona una voce con il trackball o con il touch e premila per modificarla. Nelle schede con al massimo dieci voci puoi usare anche le cifre 1–9 e 0; la scheda Network ne ha di più, quindi lì le cifre non funzionano.
+Le impostazioni sono divise in quattro schede: Radio, Network, Display e System. Per cambiare scheda usa il trackball a sinistra e a destra, la barra spaziatrice o un tocco sul nome della scheda. Seleziona una voce con il trackball o con il touch e premila per modificarla. Nelle schede con al massimo dieci voci puoi usare anche le cifre 1–9 e 0; le schede Network e System ne hanno di più, quindi lì le cifre non funzionano.
 
 I campi di testo si confermano con Invio:
 - Invio senza scrivere nulla mantiene il valore attuale.
@@ -312,24 +319,27 @@ Nella colonna dei valori, "set" indica una voce non ancora impostata, "change" u
 | | 6 | Internet via Wi-Fi | off | usa internet tramite la rete Wi-Fi configurata. Indica "online" solo mentre un server risponde davvero e "no internet" quando non risponde nessuno; dopo 3 minuti in questo stato il T-Deck si ricollega da solo |
 | | 7 | Wi-Fi power save | off | mette in pausa il Wi-Fi tra un beacon del router e il successivo. Riduce i consumi, ma con alcuni router il collegamento smette di funzionare. Con Hunting apps attivo il risparmio è sempre acceso, perché il Bluetooth lo richiede, e la voce mostra "on (apps)" |
 | | 8 | Launch predictions | 24 h | intervallo in cui la scheda Launches cerca i lanci: 12 h, 24 h, 3, 5 o 7 giorni |
-| | 9 | Near radius | 300 km | distanza massima delle sonde nell'elenco Near: 25, 50, 100, 200, 300, 400 o 500 km. La sonda che segui resta nell'elenco anche quando è più lontana |
-| | 10 | Landed radius | 400 km | distanza massima dei voli nell'elenco Landed, con gli stessi valori di Near radius |
-| | 11 | Hunting apps | off | collegamento con le app di caccia: off, Bluetooth, Bluetooth + Wi-Fi |
-| | 12 | Callsign | — | il tuo nominativo, unico per tutti gli invii. Viene salvato in maiuscolo, per esempio `IT9ABC-9` |
-| | 13 | APRS passcode | set | passcode APRS-IS del tuo nominativo, necessario per radiosondy.info e aprs.fi. È un numero calcolato dal nominativo: puoi ottenerlo con un calcolatore di passcode APRS, ne esistono molti online, o dal tuo servizio APRS. Richiede un nominativo di radioamatore |
-| | 14 | SondeHub upload | awaiting approval | sospeso: SondeHub non ha ancora approvato questo firmware, quindi la voce non si può attivare. Premendola compaiono le indicazioni per contribuire: vedi ["SondeHub: serve aiuto"](#sondehub-serve-aiuto) |
-| | 15 | SondeHub JSON log | on | salva ogni frame ricevuto, nel formato di SondeHub, in `sondehub/<seriale>.json` sulla SD, circa 2 MB per ora di ricezione. Sono i file da inviarmi per l'approvazione: vedi ["SondeHub: serve aiuto"](#sondehub-serve-aiuto) |
-| | 16 | radiosondy.info upload | off | invia a radiosondy.info le sonde ricevute come oggetti APRS, uno per sonda ogni 30 s. L'attivazione chiede conferma |
-| | 17 | aprs.fi upload | off | invia ad aprs.fi la posizione della tua stazione, con l'icona scelta più sotto, tramite la rete APRS-IS principale (server europei). L'attivazione chiede conferma. Invia solo la stazione: le sonde vanno a radiosondy.info |
-| | 18 | aprs.fi comment | on | aggiunge un commento adatto alla situazione: caccia in corso (stazione mobile), ricezione (stazione fissa) o ricerca di sonde. I testi sono in `aprsfi.txt` |
-| | 19 | Only sondes in flight | on | invia solo le sonde viste in volo; se disattivato, invia anche una sonda a terra |
-| | 20 | Send my position | off | servizi che ricevono la posizione della tua stazione: off, all (radiosondy.info e aprs.fi), solo radiosondy, solo aprs.fi. L'opzione SondeHub resta grigia finché SondeHub non approva il firmware. aprs.fi riceve solo questa posizione, quindi il suo invio richiede all o aprs.fi. Con all, la posizione viene scritta anche nei file JSON per SondeHub |
-| | 21 | Station | mobile | mobile compare come auto inseguitrice, fixed come ricevitore. Su radiosondy.info e aprs.fi la stazione fissa usa sempre l'icona della parabola `` /` ``, perché radiosondy.info elenca così i ricevitori. La stazione mobile invia anche velocità, direzione e quota |
-| | 22 | Mobile icon | person | icona della stazione mobile su radiosondy.info e aprs.fi: persona `/[`, auto `/>` oppure `/(`, usata da altri ricevitori di radiosonde |
-| | 23 | Mobile update | 60 s | intervallo di invio della posizione della stazione mobile: 30 s, 60 s, 2, 5, 10 o 15 min. Su aprs.fi al massimo una volta al minuto |
-| | 24 | Fixed update | 30 min | intervallo di invio della posizione della stazione fissa: 10, 30 o 60 min |
-| | 25 | GPS fix wait | 1 min | la posizione viene condivisa solo dopo che il GPS ha mantenuto un fix buono (3D, almeno 5 satelliti, HDOP fino a 3) per questo tempo senza interruzioni: 30 s, 1, 2 o 5 min. I primi fix dopo l'accensione possono essere imprecisi |
-| | 26 | Min distance | off | per la stazione mobile: nessuna nuova posizione finché non si è spostata almeno di questa distanza dall'ultima inviata. Opzioni: off, 200 m, 500 m, 1 km. Un nuovo commento o una nuova icona vengono comunque inviati |
+| | 9 | SondeHub predictions | on | previsione di atterraggio della sonda seguita in tempo reale, da SondeHub tramite il suo websocket, circa un messaggio al minuto. La connessione è aperta solo mentre segui una sonda |
+| | 10 | Prediction winds | auto | venti per la previsione del T-Deck. auto: i venti misurati dalla sonda e, sotto la sonda, quelli del modello meteo scaricati da Open-Meteo, insieme alla quota del terreno nel punto di caduta; con i venti del modello la previsione del T-Deck ha la precedenza su quella di SondeHub. sonde only: solo i venti misurati, nessuna richiesta a Open-Meteo. SondeHub: prima la previsione di SondeHub, se manca come auto |
+| | 11 | Net sonde predict | on | calcola la previsione del T-Deck anche per una sonda seguita solo tramite SondeHub, quando la radio non la riceve. Viene mostrata solo se SondeHub non ha una previsione per quella sonda |
+| | 12 | Near radius | 300 km | distanza massima delle sonde nell'elenco Near: 25, 50, 100, 200, 300, 400 o 500 km. La sonda che segui resta nell'elenco anche quando è più lontana |
+| | 13 | Landed radius | 400 km | distanza massima dei voli nell'elenco Landed, con gli stessi valori di Near radius |
+| | 14 | Hunting apps | off | collegamento con le app di caccia: off, Bluetooth, Bluetooth + Wi-Fi |
+| | 15 | Callsign | — | il tuo nominativo, unico per tutti gli invii. Viene salvato in maiuscolo, per esempio `IT9ABC-9` |
+| | 16 | APRS passcode | set | passcode APRS-IS del tuo nominativo, necessario per radiosondy.info e aprs.fi. È un numero calcolato dal nominativo: puoi ottenerlo con un calcolatore di passcode APRS, ne esistono molti online, o dal tuo servizio APRS. Richiede un nominativo di radioamatore |
+| | 17 | SondeHub upload | awaiting approval | sospeso: SondeHub non ha ancora approvato questo firmware, quindi la voce non si può attivare. Premendola compaiono le indicazioni per contribuire: vedi ["SondeHub: serve aiuto"](#sondehub-serve-aiuto) |
+| | 18 | SondeHub JSON log | on | salva ogni frame ricevuto, nel formato di SondeHub, in `sondehub/<seriale>.json` sulla SD, circa 2 MB per ora di ricezione. Sono i file da inviarmi per l'approvazione: vedi ["SondeHub: serve aiuto"](#sondehub-serve-aiuto) |
+| | 19 | radiosondy.info upload | off | invia a radiosondy.info le sonde ricevute come oggetti APRS, uno per sonda ogni 30 s. L'attivazione chiede conferma |
+| | 20 | aprs.fi upload | off | invia ad aprs.fi la posizione della tua stazione, con l'icona scelta più sotto, tramite la rete APRS-IS principale (server europei). L'attivazione chiede conferma. Invia solo la stazione: le sonde vanno a radiosondy.info |
+| | 21 | aprs.fi comment | on | aggiunge un commento adatto alla situazione: caccia in corso (stazione mobile), ricezione (stazione fissa) o ricerca di sonde. I testi sono in `aprsfi.txt` |
+| | 22 | Only sondes in flight | on | invia solo le sonde viste in volo; se disattivato, invia anche una sonda a terra |
+| | 23 | Send my position | off | servizi che ricevono la posizione della tua stazione: off, all (radiosondy.info e aprs.fi), solo radiosondy, solo aprs.fi. L'opzione SondeHub resta grigia finché SondeHub non approva il firmware. aprs.fi riceve solo questa posizione, quindi il suo invio richiede all o aprs.fi. Con all, la posizione viene scritta anche nei file JSON per SondeHub |
+| | 24 | Station | mobile | mobile compare come auto inseguitrice, fixed come ricevitore. Su radiosondy.info e aprs.fi la stazione fissa usa sempre l'icona della parabola `` /` ``, perché radiosondy.info elenca così i ricevitori. La stazione mobile invia anche velocità, direzione e quota |
+| | 25 | Mobile icon | person | icona della stazione mobile su radiosondy.info e aprs.fi: persona `/[`, auto `/>` oppure `/(`, usata da altri ricevitori di radiosonde |
+| | 26 | Mobile update | 60 s | intervallo di invio della posizione della stazione mobile: 30 s, 60 s, 2, 5, 10 o 15 min. Su aprs.fi al massimo una volta al minuto |
+| | 27 | Fixed update | 30 min | intervallo di invio della posizione della stazione fissa: 10, 30 o 60 min |
+| | 28 | GPS fix wait | 1 min | la posizione viene condivisa solo dopo che il GPS ha mantenuto un fix buono (3D, almeno 5 satelliti, HDOP fino a 3) per questo tempo senza interruzioni: 30 s, 1, 2 o 5 min. I primi fix dopo l'accensione possono essere imprecisi |
+| | 29 | Min distance | off | per la stazione mobile: nessuna nuova posizione finché non si è spostata almeno di questa distanza dall'ultima inviata. Opzioni: off, 200 m, 500 m, 1 km. Un nuovo commento o una nuova icona vengono comunque inviati |
 | Display | 1 | Screen brightness | 100% | luminosità dello schermo: 100%, 75%, 50%, 25%, 12% per la notte |
 | | 2 | Screen timeout | 5 min | tempo senza uso dei comandi dopo il quale lo schermo si spegne o si attenua: sempre acceso, 1, 5 o 10 min |
 | | 3 | Screen dimming | screen off | comportamento allo scadere del tempo: screen off spegne lo schermo; light, medium e strong lo lasciano acceso ma attenuato, strong il più scuro |
@@ -347,7 +357,10 @@ Nella colonna dei valori, "set" indica una voce non ancora impostata, "change" u
 | | 7 | Debug server | off | pagine di controllo remoto per test e segnalazioni (vedi ["Server di debug"](#server-di-debug)). Quando è attivo, mostra "on, /debug" |
 | | 8 | Web password | default | password dell'interfaccia web e delle pagine di debug; la predefinita è `radiosonde`, con utente `tdeck`. Inserisci una nuova password, oppure `-` per tornare a quella predefinita |
 | | 9 | GPS reset | — | riporta il GPS alle impostazioni di fabbrica: mostra la velocità attuale, quella salvata e quella dopo il ripristino, poi chiede conferma |
-| | 10 | About | — | versione, autore e link al progetto |
+| | 10 | Backup settings | — | copia impostazioni, reti salvate, preset e commenti di aprs.fi nella cartella `backup` della scheda SD. Se un backup esiste già, chiede prima di sostituirlo |
+| | 11 | Restore backup | — | rimette il backup e riavvia, dopo una conferma |
+| | 12 | Reset to default | — | impostazioni di fabbrica, dopo due conferme: cancella impostazioni, reti Wi-Fi, preset, commenti di aprs.fi e dati del GPS, poi riavvia. Backup, mappe, registri e tracce restano |
+| | 13 | About | — | versione, autore e link al progetto |
 
 Timeout dello schermo: con lo schermo spento o attenuato il T-Deck continua a ricevere, registrare ed emettere suoni. Il primo tasto o tocco riporta lo schermo alla luminosità normale senza eseguire altri comandi; gli allarmi lo riaccendono automaticamente. Light, medium e strong riducono la luminosità scelta rispettivamente a metà, a un quarto e a un ottavo.
 
@@ -410,11 +423,15 @@ Con Internet via Wi-Fi attivo (Settings > Network) e il T-Deck collegato all'hot
 - La pagina Nearby, con sonde vicine, atterraggi e prossimi lanci.
 - La posizione della sonda ricavata da SondeHub quando la radio non la riceve, nel riquadro "SONDE (NET)".
 - La previsione di atterraggio di SondeHub sulla mappa, che resta memorizzata anche se la connessione cade.
+- I venti del modello meteo e la quota del terreno per la previsione del T-Deck, da Open-Meteo (Prediction winds).
 
 SondeHub chiede di non interrogare continuamente le sue API, quindi il T-Deck limita le richieste:
 - Le sonde vicine vengono aggiornate ogni 5 minuti, oppure ogni minuto quando l'elenco Near è aperto, sul T-Deck o nella pagina web, o quando segui una sonda che la radio non riceve.
-- La previsione della sonda seguita viene richiesta ogni 3 minuti.
-- Se la sonda seguita resta ferma per 10 minuti, perché è atterrata o nessuno la riceve più, l'aggiornamento torna ogni 5 minuti e la previsione non viene più richiesta.
+- La previsione della sonda seguita arriva in tempo reale tramite il websocket di SondeHub, aperto solo mentre segui una sonda (SondeHub predictions).
+- Se la sonda seguita resta ferma su SondeHub per 10 minuti, perché è atterrata o nessuno la riceve più, l'aggiornamento torna ogni 5 minuti e la previsione si ferma. Una sonda che la radio sta ricevendo non conta mai come ferma.
+- Da dicembre 2026 SondeHub rifiuta (HTTP 403) le previsioni dei lanci ai programmi come questo: dopo un rifiuto il T-Deck non chiede più per 6 ore e calcola gli atterraggi con i venti del modello meteo.
+
+Open-Meteo riceve solo le coordinate della sonda seguita, del punto di caduta e dei siti di lancio: i venti vengono richiesti di nuovo ogni 45 minuti o dopo 40 km, la quota del terreno quando il punto di caduta si sposta di oltre 2 km.
 
 Queste funzioni scaricano dati da SondeHub e non inviano la tua telemetria. L'unica informazione che il T-Deck comunica è la tua posizione arrotondata a circa 10 km, necessaria per chiedere a SondeHub le sonde della tua zona. L'invio dei dati a SondeHub, radiosondy.info o aprs.fi è una funzione separata, disattivata di default: vedi ["Invio dei dati"](#invio-dei-dati-sondehub-radiosondyinfo-aprsfi).
 
@@ -561,6 +578,9 @@ I file del T-Deck si trovano nella cartella `/t-deck-sonde-tracker/`. Fanno ecce
 | `wifi.txt` | reti Wi-Fi salvate, una per riga nel formato `nome,password` (`nome,` per una rete aperta). Si può scrivere anche a mano. La prima virgola separa nome e password; gli spazi iniziali e finali vengono rimossi. Un nome con una virgola o con spazi alle estremità, o una password con spazi alle estremità, si scrive tra virgolette doppie (`""` per una virgoletta al suo interno): il T-Deck lo fa da solo quando salva una rete. Le password sono in chiaro: tienilo presente se presti la scheda |
 | `aprsfi.txt` | commenti per aprs.fi, uno per riga nel formato `chiave = testo`. Le chiavi sono `chase` (stazione mobile che riceve una sonda), `receive` (stazione fissa), `idle` (nessuna sonda ricevuta via radio), più `chase_nosite` e `receive_nosite` quando non c'è un preset in uso. `{serial}` viene sostituito con la sonda, `{site}` con il nome del preset in uso. Il file viene creato al primo avvio con i testi in inglese; modificalo per cambiarli, con al massimo 59 caratteri e senza `\|` o `~` |
 | `sondehub/<seriale>.json` | ogni frame ricevuto nel formato di SondeHub, una riga per frame (SondeHub JSON log). Contiene i dati della sonda, il tuo nominativo e, solo se Send my position è "all", la tua posizione. Vedi ["SondeHub: serve aiuto"](#sondehub-serve-aiuto) |
+| `settings.txt` | copia di tutte le impostazioni, riscritta dopo ogni modifica. Una nuova versione la rilegge se l'installazione ha cancellato le impostazioni. Contiene in chiaro le password del Wi-Fi e della pagina web e il passcode APRS: tienilo presente se presti la scheda |
+| `settings-old.txt` | la copia precedente, messa da parte quando rispondi No a "Keep your settings?" |
+| `backup/` | i file salvati con Backup settings: `settings.txt`, `wifi.txt`, `presets.txt`, `aprsfi.txt` |
 | `gpsdb.ubx` | dati dei satelliti salvati dal GPS, per un fix più rapido |
 | `/maps/` | tessere della mappa, fuori dalla cartella del T-Deck |
 | `/downloads/` | firmware da installare con Launcher, fuori dalla cartella del T-Deck |
@@ -590,7 +610,8 @@ Queste funzioni sono già implementate, ma non ancora verificate sul campo:
 - App di caccia (MySondyGO, Hunter Tracker, TrovaLaSonda): non ancora usate durante un volo reale.
 - Decoder DFM, M10/M20 e iMet-54: provati solo al banco.
 - Scansione: provata solo al banco.
-- Sensore d'ozono e previsione di atterraggio: il primo non è ancora stato osservato su un volo reale, la seconda è stata misurata su pochi voli.
+- Sensore d'ozono: non ancora osservato su un volo reale.
+- Previsione di atterraggio con i venti del modello meteo (Open-Meteo) e la quota del terreno: provata al banco e confrontata sul PC con voli reali registrati, non ancora verificata durante una caccia.
 
 ## Limiti noti
 - Sono supportate solo le sonde Vaisala RS41, Graw DFM, Meteomodem M10/M20 e InterMet iMet-54: non sono gestite Vaisala RS92, iMet-1/4 e altri tipi rari in Europa.
@@ -598,7 +619,7 @@ Queste funzioni sono già implementate, ma non ancora verificate sul campo:
 - La temperatura di DFM, M10/M20 e iMet-54 non è ancora visualizzata.
 - Il T-Deck non ha una bussola magnetica: da fermo, la direzione è riferita al nord.
 - La tastiera gestisce autonomamente `Alt`+`B` (retroilluminazione).
-- La previsione di atterraggio considera il terreno piatto, alla tua quota.
+- Senza internet la previsione di atterraggio considera il terreno piatto, alla tua quota. Con internet usa la quota del terreno nel punto di caduta.
 
 ## Compilare dai sorgenti
 1. Installa [VS Code](https://code.visualstudio.com/) con l'estensione PlatformIO IDE, oppure `pip install platformio`.
@@ -621,6 +642,7 @@ Grazie a:
 - [rs1729/RS](https://github.com/rs1729/RS) per la documentazione del formato RS41;
 - [SondeHub](https://sondehub.org), [radiosondy.info](https://radiosondy.info) e [aprs.fi](https://aprs.fi) per i dati e le mappe che condividono;
 - [Launcher](https://github.com/bmorcelli/Launcher) di bmorcelli ed [ESP Web Tool](https://github.com/spacehuhntech/espwebtool) di Spacehuhn, per gli strumenti che permettono e facilitano l'installazione del firmware;
+- dati meteo di [Open-Meteo.com](https://open-meteo.com) (CC BY 4.0), per i venti e la quota del terreno della previsione di atterraggio;
 - dati della mappa © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, [OpenMapTiles](https://openmaptiles.org), [Planetiler](https://github.com/onthegomap/planetiler), [TileServer GL](https://github.com/maptiler/tileserver-gl).
 
 Licenza: GNU GPL v3.0 o successiva (vedi [LICENSE](LICENSE)). Puoi usare, modificare e ridistribuire il codice, mantenendo la stessa licenza e citando l'origine.

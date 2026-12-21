@@ -498,6 +498,7 @@ static void scanNow()
 static void task(void *)
 {
     uint32_t lastBegin = 0, lastUpload = 0, failsAtBegin = 0;
+    WiFi.persistent(false); // networks only in the settings and wifi.txt, not a second copy kept by the library
     WiFi.onEvent(onWifiEvent);
     bool ntpStarted = false;
     char joined[33 + 64] = ""; // network and password of the last WiFi.begin

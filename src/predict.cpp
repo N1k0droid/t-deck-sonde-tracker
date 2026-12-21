@@ -71,7 +71,7 @@ static bool windAt(const WindProfile *w, int b, float curVN, float curVE, float 
 }
 
 Prediction pred_landing(const WindProfile *w, double lat, double lon, double altM, float descentRate, float curVN,
-                        float curVE, double groundAltM)
+                        float curVE, double groundAltM, const WindProfile *model)
 {
     Prediction p = {};
     p.lat = lat;
@@ -86,7 +86,14 @@ Prediction pred_landing(const WindProfile *w, double lat, double lon, double alt
         double v = descentRate * sqrt(rhoNow / pred_air_density(mid));
         double dt = (h - next) / v;
         float vN, vE;
-        if (windAt(w, binOf(mid), curVN, curVE, &vN, &vE)) covered += h - next;
+        int b = binOf(mid);
+        if (model && b < binOf(altM) && model->have[b]) {
+            vN = model->vN[b];
+            vE = model->vE[b];
+            p.model = true;
+        } else if (windAt(w, b, curVN, curVE, &vN, &vE)) {
+            covered += h - next;
+        }
         dN += vN * dt;
         dE += vE * dt;
         t += dt;
@@ -103,4 +110,91 @@ Prediction pred_landing(const WindProfile *w, double lat, double lon, double alt
 bool pred_prefer_own(int coveragePct, double heightAboveGroundM)
 {
     return coveragePct >= PRED_OWN_COVERAGE_PCT || heightAboveGroundM < PRED_OWN_BELOW_M;
+}
+
+// Wind of one hour at altM: linear between the two levels around it, the nearest level outside them.
+static bool hourWind(const ModelWind *m, int k, double altM, float *vN, float *vE)
+{
+    int lo = -1, hi = -1;
+    for (int i = 0; i < MODEL_LEVELS; i++) {
+        float h = m->h[k][i];
+        if (h != h) continue; // NAN: level missing
+        if (h <= altM && (lo < 0 || h > m->h[k][lo])) lo = i;
+        if (h >= altM && (hi < 0 || h < m->h[k][hi])) hi = i;
+    }
+    if (lo < 0 && hi < 0) return false;
+    if (lo < 0 || hi < 0 || lo == hi) {
+        int i = lo < 0 ? hi : lo;
+        *vN = m->vN[k][i];
+        *vE = m->vE[k][i];
+        return true;
+    }
+    double f = (altM - m->h[k][lo]) / (m->h[k][hi] - m->h[k][lo]);
+    *vN = (float)(m->vN[k][lo] + f * (m->vN[k][hi] - m->vN[k][lo]));
+    *vE = (float)(m->vE[k][lo] + f * (m->vE[k][hi] - m->vE[k][lo]));
+    return true;
+}
+
+bool model_wind(const ModelWind *m, uint32_t t, double altM, float *vN, float *vE)
+{
+    if (!m || !m->ok || m->nHours < 1) return false;
+    int k = 0;
+    while (k + 1 < m->nHours && m->time[k + 1] <= t) k++;
+    if (k + 1 >= m->nHours || t <= m->time[k]) return hourWind(m, k, altM, vN, vE);
+    float aN, aE, bN, bE;
+    if (!hourWind(m, k, altM, &aN, &aE)) return hourWind(m, k + 1, altM, vN, vE);
+    if (!hourWind(m, k + 1, altM, &bN, &bE)) {
+        *vN = aN;
+        *vE = aE;
+        return true;
+    }
+    float f = (float)(t - m->time[k]) / (float)(m->time[k + 1] - m->time[k]);
+    *vN = aN + f * (bN - aN);
+    *vE = aE + f * (bE - aE);
+    return true;
+}
+
+bool model_fill(const ModelWind *m, uint32_t t, WindProfile *out)
+{
+    pred_reset(out);
+    for (int b = 0; b < PRED_BINS; b++)
+        if (model_wind(m, t, (b + 0.5) * PRED_BIN_M, &out->vN[b], &out->vE[b])) out->have[b] = true;
+    return out->have[0];
+}
+
+bool pred_flight(const ModelWind *m, double lat, double lon, double altM, uint32_t t0, float ascent, float burstM,
+                 float descentSL, PredFlight *out)
+{
+    if (!m || !m->ok || ascent < 0.5f || descentSL < 0.5f || burstM <= altM) return false;
+    const double DT = 10.0; // s
+    double la = lat, lo = lon, h = altM, t = t0;
+    bool up = true;
+    for (int i = 0; i < 6 * 3600 / (int)DT; i++) {
+        float vN, vE;
+        if (!model_wind(m, (uint32_t)t, h, &vN, &vE)) return false;
+        double dt = DT, dh;
+        if (up) {
+            dh = ascent * dt;
+            if (h + dh >= burstM) dt = (burstM - h) / ascent, dh = burstM - h;
+        } else {
+            double v = descentSL * sqrt(pred_air_density(0) / pred_air_density(h));
+            dh = -v * dt;
+            if (h + dh <= altM) dt = (h - altM) / v, dh = altM - h;
+        }
+        geo_move_m(la, lo, vE * dt, vN * dt, &la, &lo);
+        h += dh;
+        t += dt;
+        if (up && h >= burstM) {
+            up = false;
+            out->burstLat = la;
+            out->burstLon = lo;
+            out->burstTime = (uint32_t)t;
+        } else if (!up && h <= altM) {
+            out->landLat = la;
+            out->landLon = lo;
+            out->landTime = (uint32_t)t;
+            return true;
+        }
+    }
+    return false;
 }

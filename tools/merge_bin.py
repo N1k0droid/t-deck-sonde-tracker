@@ -13,13 +13,13 @@ import shutil
 
 
 def fw_version():
-    """The version is written once, in src/main.cpp (#define FW_VERSION "x.y", #define FW_BETA n)."""
-    with open(os.path.join(env.subst("$PROJECT_DIR"), "src", "main.cpp"), encoding="utf-8") as f:
+    """The version is written once, in src/version.h (#define FW_VERSION "x.y", #define FW_BETA n)."""
+    with open(os.path.join(env.subst("$PROJECT_DIR"), "src", "version.h"), encoding="utf-8") as f:
         src = f.read()
     m = re.search(r'#define FW_VERSION "([^"]+)"', src)
     b = re.search(r'#define FW_BETA (\d+)', src)
     if not m or not b:
-        raise RuntimeError("FW_VERSION or FW_BETA not found in src/main.cpp")
+        raise RuntimeError("FW_VERSION or FW_BETA not found in src/version.h")
     return m.group(1), int(b.group(1))
 
 

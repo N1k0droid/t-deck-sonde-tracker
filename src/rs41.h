@@ -88,10 +88,9 @@ int rs41_frame_len_from_raw(uint8_t raw48, bool invert);
 // frame[0..7] receives the known header; raw[i] maps to frame[8+i].
 void rs41_raw_to_frame(const uint8_t *raw, int nRaw, bool invert, uint8_t *frame);
 
-#ifdef HOST_TEST
-// Descrambled frame -> raw MSB-first bytes (host tests synthesize input with it).
+// Descrambled frame -> raw MSB-first bytes, normal polarity: host tests synthesize input with it, and after
+// Reed-Solomon it gives the bits that were sent (frequency correction, afc.h).
 void rs41_frame_to_raw(const uint8_t *frame, int len, uint8_t *raw);
-#endif
 
 // frame: RS41_EXT_LEN buffer, bytes [0, rxLen) valid, rest unknown (erased, or set from the known
 // standard-frame contents when useKnownStd). Applies erasure-aware RS correction and parses the frame.

@@ -9,7 +9,7 @@
 
 // rdz_ttgo_sonde compatible JSON server over Wi-Fi, for apps that support "TTGO rdz" receivers:
 // TCP port 14570, advertised over mDNS as _jsonrdz._tcp (host name "sondetracker").
-// /live.json is served by the HTTP server in main.cpp.
+// /live.json is served by the HTTP server in web.cpp.
 
 // Starts or stops the server following 'want' (true only while Wi-Fi is connected); accepts clients.
 void rdz_link_poll(bool want);

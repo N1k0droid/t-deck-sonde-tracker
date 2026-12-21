@@ -34,10 +34,9 @@ struct ShPrediction {
 
 // GET /sondes?lat=..&lon=..&distance=..&last=..  ->  {"SERIAL": {telemetry}, ...}. Returns how many were read.
 int sh_parse_sondes(const char *body, size_t len, ShSonde *out, int max);
-// GET /predictions?vehicles=SERIAL  ->  [{"vehicle":..., "data": "[{time,lat,lon,alt}, ...]"}].
-// scratch receives the unescaped trajectory (size it like the answer).
-bool sh_parse_prediction(const char *body, size_t len, const char *serial, ShPrediction *out, char *scratch,
-                         size_t scratchLen);
+// Message of the live feed (MQTT topic prediction/SERIAL): {"serial":..., "descending":..., "landed":...,
+// "data": [{time,lat,lon,alt}, ...]} (here data is a list, not a string).
+bool sh_parse_ws_prediction(const char *body, size_t len, const char *serial, ShPrediction *out);
 // GET /sondes/summary?serial=SER: launch, burst and last frame, predicted landing, recovery.
 struct ShSummary {
     bool ok;

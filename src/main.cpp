@@ -5,95 +5,14 @@
 // Made by N1k0droid. Like T-Deck SondeTracker? A star on
 // https://github.com/N1k0droid/t-deck-sonde-tracker and a follow help the project grow.
 
-#include <Arduino.h>
-#include <SPI.h>
-#include <SD.h>
-#include <Wire.h>
-#include <Preferences.h>
-#include <TFT_eSPI.h>
-#include <WiFi.h>
-#include <WebServer.h>
-#include <functional>
-#include <StreamString.h>
-#include "board_pins.h"
-#include "sx1262.h"
-#include "capture.h"
-#include "dfm.h"
-#include "m10m20.h"
-#include "imet54.h"
-#include "presets.h"
-#include "wifilist.h"
-#include "sondetype.h"
-#include "rs41.h"
-#include "rs_ecc.h"
-#include "nmea.h"
-#include "geo.h"
-#include "tracklog.h"
-#include "scan.h"
-#include "audio.h"
-#include "tzone.h"
-#include "timeutil.h"
-#include "predict.h"
-#include "sondehub.h"
-#include "aprs.h"
-#include "uploader.h"
-// Optional link to a landing prediction server (separate build with -DPRED_SERVER=1 and its module).
-#ifndef PRED_SERVER
-#define PRED_SERVER 0
-#endif
-#ifndef PRED_SERVER_ALLOW_HTTP
-#define PRED_SERVER_ALLOW_HTTP 0
-#endif
-#if PRED_SERVER
-#include "predserver.h"
-#endif
-#include "mapview.h"
-#include "mapdl.h"
-#include "mysondy.h"
-#include "rdzjson.h"
-#include "ble_link.h"
-#include "rdz_link.h"
-#include "input.h"
-#include "ubx.h"
-#include "gpsbaud.h"
-#include "netsvc.h"
-#include "strout.h"
-#include <esp_system.h>
-#include <esp_task_wdt.h>
-#include <qrcode.h>
-#include <time.h>
-#include <esp_heap_caps.h>
-#include <mbedtls/platform.h>
-#include "webui_gz.h" // the web page, gzip-compressed at build time by tools/web_gz.py
-
-#define FW_VERSION "0.96"
-// Build number of the beta: a new one for every firmware handed out, never two files with the same name
-// (user's rule, 24/11/2026). 0 = none (from 1.0.0). Shown everywhere as FW_NAME, e.g. "0.93-beta2".
-#define FW_BETA 14
-#define FW_STR2(x) #x
-#define FW_STR(x) FW_STR2(x)
-#if FW_BETA > 0
-#define FW_NAME_B FW_VERSION "-beta" FW_STR(FW_BETA)
-#else
-#define FW_NAME_B FW_VERSION
-#endif
-#if PRED_SERVER_ALLOW_HTTP
-#define FW_NAME FW_NAME_B "-test" // bench build pointed at the PC mock
-#else
-#define FW_NAME FW_NAME_B
-#endif
-#define BW_DEFAULT 5 // receiver bandwidth 14.6 kHz
+#include "app.h"
 #define KB_ADDR 0x55
 
 // ---- Themes (RGB565), chosen in the settings ----
 // "Desert" is Navy with red and blue swapped, except warnings and alarms (orange, red: they must not turn
 // blue); "Sun" is black on white for direct sunlight.
 #define RB_SWAP(c) ((((c) & 0x1F) << 11) | ((c) & 0x07E0) | (((c) >> 11) & 0x1F))
-struct Theme {
-    const char *name;
-    uint16_t bg, panel, line, label, text, dim, accent, good, warn, bad, pos, pred, msg, bt;
-};
-static const Theme THEMES[] = {
+const Theme THEMES[] = {
     {"Desert", RB_SWAP(0x0863), RB_SWAP(0x1106), RB_SWAP(0x322B), RB_SWAP(0x7C74), 0xFFFF, RB_SWAP(0xCE9C),
      RB_SWAP(0x3E5F), RB_SWAP(0x3E8D), 0xFCE8, 0xFACB, RB_SWAP(0xFEC9), RB_SWAP(0xE35C),
      RB_SWAP(0xFFE0), 0x2C7F},
@@ -102,44 +21,20 @@ static const Theme THEMES[] = {
     {"Navy", 0x0863, 0x1106, 0x322B, 0x7C74, 0xFFFF, 0xCE9C, 0x3E5F, 0x3E8D, 0xFCE8, 0xFACB, 0xFEC9, 0xE35C, 0xFFE0, 0x2C7F},
     {"Sun", 0xFFFF, 0xE73C, 0x9CD3, 0x4208, 0x0000, 0x2104, 0x0019, 0x03E0, 0xCAC0, 0xB800, 0x7A60, 0x8010, 0x0013, 0x041F},
 };
-#define THEME_COUNT (int)(sizeof(THEMES) / sizeof(THEMES[0]))
-static const Theme *th = &THEMES[0];
-#define UI_BG (th->bg)         // page background
-#define UI_PANEL (th->panel)   // cards and status bar
-#define UI_LINE (th->line)     // outlines, inactive marks, selection
-#define UI_LABEL (th->label)   // small captions
-#define UI_TEXT (th->text)
-#define UI_DIM (th->dim)
-#define UI_ACCENT (th->accent)
-#define UI_GOOD (th->good)     // green
-#define UI_WARN (th->warn)     // orange
-#define UI_BAD (th->bad)       // red
-#define UI_POS (th->pos)       // coordinates
-#define UI_PRED (th->pred)     // predicted landing
-#define UI_MSG (th->msg)       // messages
-#define UI_BT (th->bt)         // blue: a hunting app is linked
+const Theme *th = &THEMES[0];
 // Files of this firmware on the SD card: one folder per build, public or private (user's request, 24/11/2026); /maps and
 // /downloads stay at the root, shared with other firmware. sdLayout() fills the paths at boot.
 #define SD_DIR_PUBLIC "/t-deck-sonde-tracker"
-static char sdDir[32] = SD_DIR_PUBLIC;
-static char logPath[48] = SD_DIR_PUBLIC "/log.txt", rawPath[48] = SD_DIR_PUBLIC "/raw.txt",
-            trackDir[48] = SD_DIR_PUBLIC "/sonde", shLogDir[48] = SD_DIR_PUBLIC "/sondehub",
+char sdDir[32] = SD_DIR_PUBLIC;
+char logPath[48] = SD_DIR_PUBLIC "/log.txt", trackDir[48] = SD_DIR_PUBLIC "/sonde",
+     settingsPath[48] = SD_DIR_PUBLIC "/settings.txt";
+static char rawPath[48] = SD_DIR_PUBLIC "/raw.txt", shLogDir[48] = SD_DIR_PUBLIC "/sondehub",
             fieldPath[56] = SD_DIR_PUBLIC "/field_debug.txt", aprsfiPath[48] = SD_DIR_PUBLIC "/aprsfi.txt",
             gpsdbPath[48] = SD_DIR_PUBLIC "/gpsdb.ubx", presetPath[48] = SD_DIR_PUBLIC "/presets.txt",
             wifiPath[48] = SD_DIR_PUBLIC "/wifi.txt";
 #define UI_MSG_MS 6000
-// Debug web page password (user "tdeck"): not real security, it only keeps the page closed to anyone on the
-// same network. Changed in the settings (System tab).
-// SondeHub telemetry upload: suspended until SondeHub approves the software (they asked for whole flights of
-// every sonde type first). Meanwhile every frame is kept as SondeHub JSON on the SD card (/sondehub).
-#define SH_TELEMETRY_APPROVED 0
-#define SH_DOC_URL "https://github.com/N1k0droid/t-deck-sonde-tracker/blob/main/docs/SONDEHUB.md"
-#define DEBUG_USER "tdeck" // fixed
-#define DEBUG_PASS_DEFAULT "radiosonde"
 #define SCAN_START_KHZ 400000
 #define SCAN_STEP_KHZ 10
-#define SCAN_BINS 601
-#define SCAN_MAX_CAND 4
 #define SCAN_DWELL_MS 3500  // per candidate: three frames worth of time
 #define SCAN_MIN_ABOVE_DB 8 // over the sweep median
 #define SCAN_CHUNK 40       // channels measured per loop pass: keys, GPS and screen stay alive
@@ -149,18 +44,16 @@ static char logPath[48] = SD_DIR_PUBLIC "/log.txt", rawPath[48] = SD_DIR_PUBLIC 
 #define AUTO_ROTATE_MS 2500 // per decoder and polarity while AUTO rotates: frames come every second (bench: 1-2 s to the first one)
 #define GPS_FIX_MAX_AGE_MS 5000
 #define LOST_SIGNAL_MS 30000
-#define TRK_MAX 600
-#define TRK_INTERVAL_MS 5000
 #define LASTPOS_SAVE_MS 15000
 #define HEADING_MIN_KMH 4.0f // below this the GPS course is noise: arrow goes north-up
 
-static TFT_eSPI tft;
+TFT_eSPI tft;
 // Every screen is drawn whole into this PSRAM canvas and sent in one go: nothing of the
 // previous screen can survive, and nothing flickers.
-static TFT_eSprite gfx(&tft);
+TFT_eSprite gfx(&tft);
 
 // "850 m" below 1 km, else km with 'dec' decimals.
-static void fmtDist(char *b, size_t n, double m, int dec)
+void fmtDist(char *b, size_t n, double m, int dec)
 {
     if (m < 1000.0) snprintf(b, n, "%.0f m", m);
     else snprintf(b, n, "%.*f km", dec, m / 1000.0);
@@ -168,7 +61,7 @@ static void fmtDist(char *b, size_t n, double m, int dec)
 
 // Cuts a text so it fits maxW pixels in that font: from the end (names), or from the start (text being typed,
 // whose end must stay in view).
-static void fitText(char *s, uint8_t font, int maxW, bool keepEnd = false)
+void fitText(char *s, uint8_t font, int maxW, bool keepEnd)
 {
     size_t n = strlen(s);
     while (n > 1 && gfx.textWidth(s, font) > maxW) {
@@ -180,9 +73,9 @@ static void fitText(char *s, uint8_t font, int maxW, bool keepEnd = false)
 // Sends the canvas to the display. Display, radio and SD card share the SPI bus, and the panel was seen
 // ignoring (whole or half) frames sent right after a radio or SD transfer: a NOP command first takes
 // that hit. Every push goes through here (screens, splash, boot steps, scan progress).
-static uint32_t lastPushSum = 0; // fingerprint of the canvas drawUi sent last (0: unknown, send)
+uint32_t lastPushSum = 0; // fingerprint of the canvas drawUi sent last (0: unknown, send)
 
-static void pushCanvas()
+void pushCanvas()
 {
     tft.writecommand(TFT_NOP);
     gfx.pushSprite(0, 0);
@@ -190,7 +83,7 @@ static void pushCanvas()
 }
 
 // Fingerprint of the whole canvas (FNV-1a over 32-bit words): about 2 ms, against 36 ms to send it.
-static uint32_t canvasSum()
+uint32_t canvasSum()
 {
     const uint32_t *p = (const uint32_t *)gfx.getPointer();
     if (!p) return 0;
@@ -201,7 +94,7 @@ static uint32_t canvasSum()
 
 // Peripherals (touch, keyboard, radio, GPS) switched off and on: the only cure for a stuck GT911 touch
 // controller after a warm restart (seen in v0.55). Used at boot and by the debug page /i2c?power=1.
-static void powerCyclePeripherals()
+void powerCyclePeripherals()
 {
     digitalWrite(BOARD_POWERON, LOW);
     delay(300);
@@ -239,7 +132,7 @@ static char fieldStall[128] = "";      // written by the loop, not inside crumb(
 
 // Called many times per loop pass: the fast path is one string copy. crumbText still holds the previous
 // step when the time is charged to it.
-static void crumb(const char *what)
+void crumb(const char *what)
 {
     uint32_t now = micros();
     uint32_t ms = (now - prevCrumbUs) / 1000;
@@ -279,10 +172,10 @@ static void crumbTile(const char *path)
 // The backlight driver has 16 steps and is set with pulses on its enable pin (as in the LilyGO examples),
 // not with PWM: each short low pulse lowers the level by one, going below 1 wraps to 16.
 #define BL_STEPS 16
-static const uint8_t BL_LEVEL[5] = {16, 12, 8, 4, 2}; // settings choices: 100, 75, 50, 25, 12 %
-static uint8_t blLevel = 0;                           // 0 = off
+const uint8_t BL_LEVEL[5] = {16, 12, 8, 4, 2}; // settings choices: 100, 75, 50, 25, 12 %
+uint8_t blLevel = 0;                           // 0 = off
 
-static void blSet(uint8_t level)
+void blSet(uint8_t level)
 {
     if (level > BL_STEPS) level = BL_STEPS;
     if (level == 0) {
@@ -304,252 +197,152 @@ static void blSet(uint8_t level)
     blLevel = level;
 }
 static Sx1262 radio(SPI, RADIO_CS_PIN, RADIO_RST_PIN, RADIO_BUSY_PIN, RADIO_DIO1_PIN);
-static Capture cap(radio);
+Capture cap(radio);
 // NVS namespaces ("rs41poc", "rs41last", "rs41me", "rs41pre") keep their first-version names: renaming
 // them would lose every saved setting.
-static Preferences prefs;
+Preferences prefs;
 
-struct Settings {
-    double freq = 404.500;  // Trapani launch site
-    uint8_t bwIdx = BW_DEFAULT;
-    bool invert = false;
-    bool autoInvert = true;
-    bool rawLog = true;
-    uint8_t sound = 0; // frame sound: 0 soft tick, 1 beep whose pitch follows the signal
-    uint8_t vol = 7;   // volume of beeps, alarms and the signal meter: 0 mute - 9 loudest
-    uint8_t fvol = 7;  // volume of the sound of each decoded frame: 0 mute - 9 loudest
-    // SondeHub upload is opt-in: a sonde on the ground must never be uploaded.
-    bool shUpload = false;
-    bool shFlightOnly = true; // extra guard: only sondes seen climbing or falling
-    uint8_t sharePos = 0;     // own position on the maps: POS_OFF, POS_ALL or one service
-    bool shMobile = true;     // station shown as a chase car or as a fixed receiver
-    bool aprsUp = false;      // radiosondy.info upload (APRS-IS)
-    bool aprsFi = false;      // station position on aprs.fi (main APRS-IS network)
-    bool aprsFiCmt = true;    // with the comment of the situation (/aprsfi.txt)
-    int32_t aprsPass = -1;    // APRS-IS passcode typed by the user, -1 not set
-    uint8_t staMob = 1;       // station position, mobile: STA_MOB_S
-    uint8_t staFix = 1;       // fixed: STA_FIX_MIN
-    uint8_t fixWait = 1;      // station position only after a good GPS fix lasting FIX_WAIT_S seconds
-    uint8_t minMove = 0;      // mobile: no position until moved MIN_MOVE_M metres (0 = off)
-    uint8_t launchH = 1;      // next launches looked for within LAUNCH_H_S (24 h by default)
-    uint8_t nearR = 4;        // Near list radius: RADIUS_KM (300 km by default)
-    uint8_t landR = 5;        // Landed list radius: RADIUS_KM (400 km by default)
-    bool shLog = true;        // SondeHub JSON of every frame on the SD card (/sondehub), for SondeHub's review
-    uint8_t mobIcon = 0;      // APRS icon of the mobile station: APRS_MOBILE_SYM (person by default)
-    bool dbgServer = false;   // HTTP debug pages at /debug (remote screen, keys, logs)
-    bool webUi = false;       // web interface at / (dashboard, map, radio, settings)
-    uint8_t apps = 0;         // hunting apps: 0 off, 1 Bluetooth (MySondy), 2 Bluetooth + Wi-Fi (rdz JSON)
-    bool touch = true;        // touch screen input
-    bool net = false;         // internet through the Wi-Fi (phone hotspot): time, GPS aid; never uploads
-    bool wifiPs = false;      // Wi-Fi power save (modem sleep): off by default, it lost the link at home
-    int16_t tzMin = 60;       // local time: UTC offset in minutes (Italy: +60)
-    uint8_t dst = TZ_DST_EU;  // daylight saving time: off, on (+1 h), automatic with the European rule
-    uint8_t bright = 0;       // display brightness choice, index in BL_LEVEL (0 = full)
-    uint8_t theme = 0;        // index in THEMES: 0 Desert, 1 Olive, 2 Navy, 3 Sun
-    uint8_t stype = ST_AUTO;  // sonde type: AUTO (decoders take turns) or fixed
-    bool fullFrames = true;   // receive whole 320/518-byte frames (off: 255 bytes + erasures)
-    uint8_t dim = 2;          // screen timeout: SCREEN_OFF_S[dim] seconds without input (0 = always on)
-    uint8_t dimLvl = 0;       // at the timeout: 0 the screen goes off, 1-3 it is dimmed (3 darkest)
-    uint8_t autoLock = 0;     // AUTOLOCK_S[autoLock] seconds without input lock keys and touch (0 = off)
-    uint8_t tbSpeed = 0;      // trackball: 0 fast, 1 medium, 2 slow (TB_EDGES[tbSpeed] edges per step)
-    char ssid[33] = "";
-    char pass[64] = "";
-    char call[16] = "";
-    char dbgPass[24] = DEBUG_PASS_DEFAULT; // debug web page (HTTP Basic, user "tdeck")
-#if PRED_SERVER
-    bool psOn = false;   // frames to the prediction server (asks first)
-    char psUrl[100] = "";
-    char psTok[100] = ""; // never shown, logged or in /status
-#endif
-} cfg;
+Settings cfg;
 
 // Polarity that last decoded each type (1 inverted). Real sondes keep theirs: with automatic polarity
 // every type starts with it, so a change of frequency, type or preset hears the first frame at once.
-static uint8_t polInv[ST_COUNT] = {0};
+uint8_t polInv[ST_COUNT] = {0};
 static uint8_t polFlips = 0; // automatic switches since the type was set
 static uint32_t tuneMs = 0, firstOkMs = 0; // last change of the radio; first frame after it (ms, 0 = none yet)
 
-struct Stats {
-    uint32_t sync = 0;
-    uint32_t eccOk = 0;
-    uint32_t gpsOk = 0;
-} stats;
+Stats stats;
 
-static Rs41Result last;
-static Rs41Calib calib;
+Rs41Result last;
+Rs41Calib calib;
 
-// Last valid sonde position, kept when frames stop (landing site).
-struct SondeTrack {
-    bool have = false;
-    double lat = 0, lon = 0, alt = 0;
-    float vH = 0, vDir = 0, vV = 0;
-    uint8_t sats = 0;
-    uint32_t ms = 0;
-    char id[16] = "";
-    bool manual = false;   // typed in by the user, not received
-    bool restored = false; // loaded from flash after a reboot
-    bool fromNet = false;  // taken from SondeHub (internet) while the radio does not hear the sonde
-    uint32_t unixT = 0;    // sonde GPS time of this position, 0 = unknown
-} track;
+SondeTrack track;
 
 // Onboard GPS: u-blox M10Q (38400) or L76K (9600) depending on the batch; another firmware may have
 // left it at another speed (gpsbaud.h).
-static NmeaParser nmea;
-static uint32_t gpsBaud = 38400;
+NmeaParser nmea;
+uint32_t gpsBaud = 38400;
 static GpsBaudSearch gpsSearch;
-static GpsModel gpsModel = GPS_MODEL_UNKNOWN;
-static uint32_t gpsFoundBaud = 0; // speed it had when found in this start, before we switched it
-static int32_t gpsSavedBaud = -1; // u-blox speed saved in BBR/Flash: 0 none, -1 unknown
-static bool gpsAutoReset = false; // sent once per start, when the GPS is not heard at any speed
-static bool gpsSeen = false;
+GpsModel gpsModel = GPS_MODEL_UNKNOWN;
+uint32_t gpsFoundBaud = 0; // speed it had when found in this start, before we switched it
+int32_t gpsSavedBaud = -1; // u-blox speed saved in BBR/Flash: 0 none, -1 unknown
+bool gpsAutoReset = false; // sent once per start, when the GPS is not heard at any speed
+bool gpsSeen = false;
 static uint32_t gpsFixMs = 0;
 static uint32_t gpsUtc = 0, gpsUtcMs = 0; // last UTC from the GPS and when it arrived
-enum Screen : uint8_t {
-    SCR_HUNT, SCR_MAP, SCR_APPROACH, SCR_DIAG, SCR_SETTINGS, SCR_HOME, SCR_GPS, SCR_NEARBY, SCR_COUNT
-};
 // SondeHub (internet, read only): last answers and the sonde we follow.
-static NetResult *netr = nullptr; // SondeHub answers, in PSRAM (allocated in setup)
+NetResult *netr = nullptr; // SondeHub answers, in PSRAM (allocated in setup)
 static uint32_t netSeen = 0;
-static char followSerial[12] = ""; // picked in the Nearby list; "" = the sonde being received
-static float shDiffM = -1;         // radio vs SondeHub position of the same sonde, metres
-static int nearFocus = 0;
-static double nearRefLat = 0, nearRefLon = 0; // Nearby list: reference point and order by distance
-static int nearOrder[NET_MAX_LANDED + NET_MAX_LAUNCH];
-static int nearCount = 0;
-static void drawNearby();
-static bool bestPred(double *lat, double *lon, int *etaS, bool *fromSh);
-// Where the chosen landing point comes from (bestPred), for the labels.
-enum { PSRC_NONE, PSRC_OWN, PSRC_SH, PSRC_SRV };
-static uint8_t predSrc = PSRC_NONE;
-static bool navSrv = false; // n key: the prediction server's point, whatever the automatic choice
+char followSerial[12] = ""; // picked in the Nearby list; "" = the sonde being received
+float shDiffM = -1;         // radio vs SondeHub position of the same sonde, metres
+int nearFocus = 0;
+double nearRefLat = 0, nearRefLon = 0; // Nearby list: reference point and order by distance
+int nearOrder[NET_MAX_LANDED + NET_MAX_LAUNCH];
+int nearCount = 0;
+uint8_t predSrc = PSRC_NONE;
+bool navSrv = false; // n key: the prediction server's point, whatever the automatic choice
 static bool psActive();
-static bool psPredOk();
-static const char *predLabel();
-static bool srvPoint(double *lat, double *lon, int *etaS);
 #if PRED_SERVER
-static PredSrvResult psRes; // latest answer of the prediction server
-static bool psHave = false;
+PredSrvResult psRes; // latest answer of the prediction server
+bool psHave = false;
 #endif
-static double predGround(); // ground level for the prediction: own altitude, else sea level
-static bool shPredOk();
+static double predGround(); // ground level for the prediction: terrain at the landing point, own altitude, sea level
 struct ShPrediction;
-static const ShPrediction *shPred();
-static const char *followId();
-#define NEAR_Y0 46
-#define NEAR_ROW_H 18
-#define NEAR_ROWS 9
-static int qrMode = 0; // map QR overlay: 0 off, 1 sonde position, 2 predicted landing
-static int shTab = 0;           // SondeHub page tab: 0 near, 1 landed, 2 launches, 3 search
-static int landedIdx = 2;        // landed period: 3h, 12h, 24h, 7d
-static const uint32_t LANDED_PERIOD_S[4] = {3 * 3600, 12 * 3600, 24 * 3600, 7 * 86400};
-static const char *const LANDED_PERIOD_NAME[4] = {"3h", "12h", "24h", "7d"};
-static int shDetail = 0;         // details view: 0 none, 1 serial summary, 2 launch
-static char detailSerial[12] = "";
-static uint32_t detailLaunchT = 0; // launch shown in the details, by its time (the list is rebuilt now and then)
-static uint32_t launchGen = 0; // grows each time the Launches tab is opened (netsvc rebuilds the schedule)
+int qrMode = 0; // map QR overlay: 0 off, 1 sonde position, 2 predicted landing
+int shTab = 0;           // SondeHub page tab: 0 near, 1 landed, 2 launches, 3 search
+int landedIdx = 2;        // landed period: 3h, 12h, 24h, 7d
+const uint32_t LANDED_PERIOD_S[4] = {3 * 3600, 12 * 3600, 24 * 3600, 7 * 86400};
+const char *const LANDED_PERIOD_NAME[4] = {"3h", "12h", "24h", "7d"};
+int shDetail = 0;         // details view: 0 none, 1 serial summary, 2 launch
+char detailSerial[12] = "";
+uint32_t detailLaunchT = 0; // launch shown in the details, by its time (the list is rebuilt now and then)
+uint32_t launchGen = 0; // grows each time the Launches tab is opened (netsvc rebuilds the schedule)
 static bool followStale = false, sondesFast = false; // last request, for /status
-static bool nearKey(char k);
-static bool nearBack();
-static void nearInput(const InputEvent &e);
-static bool mapOk = false;
-static float *trkLat, *trkLon; // sonde track for the map, TRK_MAX points in PSRAM (psramArrays)
-static int nTrk = 0;
-static uint16_t trkGen = 0; // changes when the track is cleared or thinned: the web map then reloads it whole
-static uint32_t trkMs = 0;
-static uint8_t screen = SCR_HOME;
+bool mapOk = false;
+float *trkLat, *trkLon; // sonde track for the map, TRK_MAX points in PSRAM (psramArrays)
+int nTrk = 0;
+uint16_t trkGen = 0; // changes when the track is cleared or thinned: the web map then reloads it whole
+uint32_t trkMs = 0;
+uint8_t screen = SCR_HOME;
 // Pages left behind, newest last: Back returns to them, Home clears them.
 #define NAV_DEPTH 4
 static uint8_t navStack[NAV_DEPTH];
 static int navDepth = 0;
-static int homeFocus = 0;    // selected button on the Home page (trackball)
-static int setTab = 0;       // settings tab: Radio, Network, Display, System
-static int setFocus = 0;     // selected row in the settings tab
-static int setTop = 0;       // first settings row shown
-static char navText[64] = ""; // text of the bottom bar, set by each page
-static uint16_t navColor = UI_LABEL;
-// How often the station position is sent (SondeHub and radiosondy.info).
-#define STA_MOB_N 6
-#define STA_FIX_N 3
-static const uint16_t STA_MOB_S[STA_MOB_N] = {30, 60, 120, 300, 600, 900};
-static const uint8_t STA_FIX_MIN[STA_FIX_N] = {10, 30, 60};
-// "Send my position": nowhere, everywhere, or one service only.
-enum { POS_OFF, POS_ALL, POS_SH, POS_RS, POS_FI, POS_N };
-static const char *const POS_NAME[POS_N] = {"off", "all", "SondeHub", "radiosondy", "aprs.fi"};
+int homeFocus = 0;    // selected button on the Home page (trackball)
+int setTab = 0;       // settings tab: Radio, Network, Display, System
+int setFocus = 0;     // selected row in the settings tab
+int setTop = 0;       // first settings row shown
+char navText[64] = ""; // text of the bottom bar, set by each page
+uint16_t navColor = UI_LABEL;
+const uint16_t STA_MOB_S[STA_MOB_N] = {30, 60, 120, 300, 600, 900};
+const uint8_t STA_FIX_MIN[STA_FIX_N] = {10, 30, 60};
+const char *const POS_NAME[POS_N] = {"off", "all", "SondeHub", "radiosondy", "aprs.fi"};
 // SondeHub gets nothing until it approves this software: "all" means radiosondy.info and aprs.fi meanwhile.
-static bool posTo(uint8_t service)
+bool posTo(uint8_t service)
 {
     if (service == POS_SH && !SH_TELEMETRY_APPROVED) return false;
     return cfg.sharePos == POS_ALL || cfg.sharePos == service;
 }
-#define FIX_WAIT_N 4
 static const uint16_t FIX_WAIT_S[FIX_WAIT_N] = {30, 60, 120, 300};
-#define LAUNCH_H_N 5
 static const uint32_t LAUNCH_H_S[LAUNCH_H_N] = {12 * 3600, 24 * 3600, 3 * 86400, 5 * 86400, 7 * 86400};
-static const char *const LAUNCH_H_NAME[LAUNCH_H_N] = {"12 h", "24 h", "3 days", "5 days", "7 days"};
-// Radius of the Near and Landed lists (SondeHub /sondes?distance=): fixed steps, chosen in the settings.
-#define RADIUS_N 7
-static const uint16_t RADIUS_KM[RADIUS_N] = {25, 50, 100, 200, 300, 400, 500};
-static const char *const RADIUS_NAME[RADIUS_N] = {"25 km", "50 km", "100 km", "200 km", "300 km", "400 km", "500 km"};
-static const char *const FIX_WAIT_NAME[FIX_WAIT_N] = {"30 s", "1 min", "2 min", "5 min"};
-static const char *const BRIGHT_NAME[5] = {"100%", "75%", "50%", "25%", "12%"};
-static const char *const TB_NAME[3] = {"fast", "medium", "slow"};
-#define MIN_MOVE_N 4
+const char *const LAUNCH_H_NAME[LAUNCH_H_N] = {"12 h", "24 h", "3 days", "5 days", "7 days"};
+const char *const PRED_WINDS_NAME[NET_WINDS_N] = {"auto", "sonde only", "SondeHub"};
+const uint16_t RADIUS_KM[RADIUS_N] = {25, 50, 100, 200, 300, 400, 500};
+const char *const RADIUS_NAME[RADIUS_N] = {"25 km", "50 km", "100 km", "200 km", "300 km", "400 km", "500 km"};
+const char *const FIX_WAIT_NAME[FIX_WAIT_N] = {"30 s", "1 min", "2 min", "5 min"};
+const char *const BRIGHT_NAME[5] = {"100%", "75%", "50%", "25%", "12%"};
+const char *const TB_NAME[3] = {"fast", "medium", "slow"};
 static const uint16_t MIN_MOVE_M[MIN_MOVE_N] = {0, 200, 500, 1000};
-static uint8_t editKind = 0; // text entry: 0 frequency, 1 target, 2 Wi-Fi name, 3 Wi-Fi password, 4 callsign, 5 serial,
+uint8_t editKind = 0; // text entry: 0 frequency, 1 target, 2 Wi-Fi name, 3 Wi-Fi password, 4 callsign, 5 serial,
                              // 6 name of a new preset, 7 APRS passcode, 8 web password, 9 server URL, 10 server token
-#define EDIT_KINDS 11
-static const char *const EDIT_LABEL[EDIT_KINDS] = {"FREQ",          "LAT LON",      "WIFI NAME",  "WIFI PASS",
+const char *const EDIT_LABEL[EDIT_KINDS] = {"FREQ",          "LAT LON",      "WIFI NAME",  "WIFI PASS",
                                                    "CALLSIGN",      "SERIAL",       "PRESET NAME", "APRS PASSCODE",
                                                    "WEB PASSWORD",  "SERVER URL",   "SERVER TOKEN"};
 static int flightRun = 0;
 static bool flightSeen = false; // this sonde has really been flying
-static float apPeak = -140;
-static uint32_t apPeakMs = 0;
+float apPeak = -140;
+uint32_t apPeakMs = 0;
 static int ascentFrames = 0;
 static int descentFrames = 0;
 static bool burstAnnounced = false;
 static bool lostAnnounced = false;
 static uint32_t lastPosSaveMs = 0;
 static WindProfile wind;
-static Prediction pred = {};
+Prediction pred = {};
 static float vvEma = 0;
-static bool navPred = false; // arrow and distance point to the predicted landing
-// Continuous scan (v0.89): the preset frequencies first, then sweeps of the band, listening on the strongest
-// channels in between, until a sonde is found (the user keeps it or not) or the scan is stopped.
-enum { SCAN_PRESETS, SCAN_SWEEP, SCAN_TRY, SCAN_ASK };
-static uint8_t scanPhase = SCAN_SWEEP;
-static int8_t scanRssi[SCAN_BINS];  // current sweep
+bool navPred = false; // arrow and distance point to the predicted landing
+uint8_t scanPhase = SCAN_SWEEP;
+int8_t scanRssi[SCAN_BINS];  // current sweep
 static int8_t scanLast[SCAN_BINS];  // previous sweep: bursts missed by one sweep show in the other
-static int8_t scanHold[SCAN_BINS];  // highest seen since the scan started (drawn dim)
-static uint32_t scanCandKhz[SCAN_MAX_CAND];
-static uint8_t scanCandType[SCAN_MAX_CAND]; // a preset's sonde type, ST_AUTO from the sweep
-static int8_t scanCandRssi[SCAN_MAX_CAND];
-static int scanNCand = 0;
-static int scanIdx = 0;
-static int scanPos = 0;      // next bin, or next preset, to measure
-static int scanRound = 0;    // sweeps done
-static int scanNoise = -110; // dBm, median of the last measurement
-static uint32_t scanStartMs = 0;
+int8_t scanHold[SCAN_BINS];  // highest seen since the scan started (drawn dim)
+uint32_t scanCandKhz[SCAN_MAX_CAND];
+uint8_t scanCandType[SCAN_MAX_CAND]; // a preset's sonde type, ST_AUTO from the sweep
+int8_t scanCandRssi[SCAN_MAX_CAND];
+int scanNCand = 0;
+int scanIdx = 0;
+int scanPos = 0;      // next bin, or next preset, to measure
+int scanRound = 0;    // sweeps done
+int scanNoise = -110; // dBm, median of the last measurement
+uint32_t scanStartMs = 0;
 static ScanSkip scanSkip;
-static bool scanning = false;
+bool scanning = false;
 static uint32_t scanDeadline = 0;
 static double scanPrevFreq = 0;
 static bool scanPrevInvert = false; // polarity before the scan: each candidate starts from it, a failed scan restores it
 static uint8_t scanPrevRx = 0;
-static uint32_t lastOkMs = 0;   // last RS-corrected frame
-static char uiMsg[48] = "";
-static uint32_t uiMsgMs = 0;
-static bool haveLast = false;
-static float lastRssi = 0;
-static bool sdOk = false;
-static bool radioOk = false;
-static bool kbOk = false;
-static bool textEditing = false;
-static uint32_t sdHz = 0; // SD card clock chosen at boot (sdStart)
-static String textInput;
+uint32_t lastOkMs = 0;   // last RS-corrected frame
+char uiMsg[48] = "";
+uint32_t uiMsgMs = 0;
+bool haveLast = false;
+float lastRssi = 0;
+bool sdOk = false;
+bool radioOk = false;
+bool kbOk = false;
+bool textEditing = false;
+uint32_t sdHz = 0; // SD card clock chosen at boot (sdStart)
+String textInput;
 // Starts a text entry on the bottom line; editKind says what it is for (EDIT_LABEL).
-static bool wifiPassOpen = false; // password of the network picked in the scan, in a box over the list
-static void startEdit(uint8_t kind)
+bool wifiPassOpen = false; // password of the network picked in the scan, in a box over the list
+void startEdit(uint8_t kind)
 {
     textEditing = true;
     editKind = kind;
@@ -558,186 +351,30 @@ static void startEdit(uint8_t kind)
 // Passwords, passcodes and tokens being typed: shown on the screen (the user's choice, 25/11/2026), never
 // written to the log.
 static bool editSecret() { return textEditing && (editKind == 3 || editKind == 7 || editKind == 8 || editKind == 10); }
-static uint32_t lastUi = 0;
+uint32_t lastUi = 0;
 static uint32_t lastInvertToggle = 0;
-static float rssiIdle = 0;
-static CaptureResult capRes;
-
-static bool aprsReady();
-static const char *shReplyWord(const char *msg);
-
-static void loadSettings()
-{
-    prefs.begin("rs41poc", true);
-    cfg.freq = prefs.getDouble("freq", cfg.freq);
-    cfg.bwIdx = prefs.getUChar("bw", cfg.bwIdx);
-    cfg.invert = prefs.getBool("inv", cfg.invert);
-    cfg.autoInvert = prefs.getBool("ainv", cfg.autoInvert);
-    cfg.rawLog = prefs.getBool("raw", cfg.rawLog);
-    cfg.vol = prefs.getUChar("vol", 7);
-    cfg.fvol = prefs.getUChar("fvol", 7);
-    cfg.sound = prefs.getUChar("fsnd", 0);
-    cfg.dimLvl = prefs.getUChar("dimlv", 0);
-    if (prefs.getBytesLength("polinv") == sizeof(polInv)) prefs.getBytes("polinv", polInv, sizeof(polInv));
-    for (uint8_t &v : polInv) v = v ? 1 : 0;
-    cfg.shUpload = prefs.getBool("shup", false);
-    cfg.shFlightOnly = prefs.getBool("shfl", true);
-    cfg.sharePos = prefs.getUChar("pos", POS_OFF) % POS_N;
-    cfg.shMobile = prefs.getBool("shmob", true);
-    cfg.aprsUp = prefs.getBool("aprsup", false);
-    cfg.aprsFi = prefs.getBool("aprsfi", false);
-    cfg.aprsFiCmt = prefs.getBool("aprsfic", true);
-    cfg.aprsPass = prefs.getInt("aprspc", -1);
-    cfg.staMob = prefs.getUChar("stmob", 1) % STA_MOB_N;
-    cfg.staFix = prefs.getUChar("stfix", 1) % STA_FIX_N;
-    cfg.mobIcon = prefs.getUChar("mobic", 0) % APRS_MOBILE_ICONS;
-    cfg.dbgServer = prefs.getBool("dbg", false);
-    cfg.webUi = prefs.getBool("webui", false);
-    cfg.apps = prefs.getUChar("apps", 0);
-    if (cfg.apps > 2) cfg.apps = 0;
-    cfg.touch = prefs.getBool("touch", true);
-    cfg.net = prefs.getBool("net", false);
-    cfg.wifiPs = prefs.getBool("wifips", false);
-    cfg.tzMin = prefs.getShort("tzm", 60);
-    cfg.dst = prefs.getUChar("dst", TZ_DST_EU);
-    if (cfg.tzMin < TZ_MIN_MIN || cfg.tzMin > TZ_MAX_MIN) cfg.tzMin = 60;
-    if (cfg.dst >= TZ_DST_COUNT) cfg.dst = TZ_DST_EU;
-    cfg.bright = prefs.getUChar("bl", 0);
-    cfg.theme = prefs.getUChar("th", 0);
-    cfg.fullFrames = prefs.getBool("full", true);
-    cfg.stype = prefs.getUChar("stype", ST_AUTO);
-    if (cfg.stype >= ST_COUNT) cfg.stype = ST_AUTO;
-    cfg.dim = prefs.getUChar("scr", 2);
-    if (cfg.dim > 3) cfg.dim = 2;
-    if (cfg.theme >= THEME_COUNT) cfg.theme = 0;
-    if (cfg.bright > 4) cfg.bright = 0;
-    if (prefs.isKey("ssid")) prefs.getString("ssid", cfg.ssid, sizeof(cfg.ssid));
-    if (prefs.isKey("wpass")) prefs.getString("wpass", cfg.pass, sizeof(cfg.pass));
-    if (prefs.isKey("call")) prefs.getString("call", cfg.call, sizeof(cfg.call));
-    if (prefs.isKey("dbgpw")) prefs.getString("dbgpw", cfg.dbgPass, sizeof(cfg.dbgPass));
-#if PRED_SERVER
-    cfg.psOn = prefs.getBool("psrv", false);
-    if (prefs.isKey("psurl")) prefs.getString("psurl", cfg.psUrl, sizeof(cfg.psUrl));
-    if (prefs.isKey("pstok")) prefs.getString("pstok", cfg.psTok, sizeof(cfg.psTok));
-    if (!cfg.psUrl[0] || !cfg.psTok[0]) cfg.psOn = false;
-#endif
-    if (!cfg.dbgPass[0]) snprintf(cfg.dbgPass, sizeof(cfg.dbgPass), "%s", DEBUG_PASS_DEFAULT);
-    for (char *p = cfg.call; *p; p++) *p = (char)toupper((unsigned char)*p); // one callsign for SondeHub and APRS
-    if (!cfg.ssid[0] || !sh_callsign_ok(cfg.call) || !SH_TELEMETRY_APPROVED) cfg.shUpload = false;
-    if (cfg.sharePos == POS_SH && !SH_TELEMETRY_APPROVED) cfg.sharePos = POS_OFF;
-    if (!aprsReady()) cfg.aprsUp = cfg.aprsFi = false;
-    cfg.autoLock = prefs.getUChar("alock", 0);
-    cfg.tbSpeed = prefs.getUChar("tbspd", 0);
-    cfg.fixWait = prefs.getUChar("fixw", 1) % FIX_WAIT_N;
-    cfg.minMove = prefs.getUChar("minmv", 0) % MIN_MOVE_N;
-    cfg.launchH = prefs.getUChar("lnch", 1) % LAUNCH_H_N;
-    cfg.nearR = prefs.getUChar("nearr", 4) % RADIUS_N;
-    cfg.landR = prefs.getUChar("landr", 5) % RADIUS_N;
-    cfg.shLog = prefs.getBool("shlog", true);
-    prefs.end(); // every read above this line: after end() the getters return the defaults
-    if (cfg.autoLock > 3) cfg.autoLock = 0;
-    if (cfg.tbSpeed > 2) cfg.tbSpeed = 0;
-    if (cfg.bwIdx >= Sx1262::BW_COUNT) cfg.bwIdx = BW_DEFAULT;
-    if (cfg.sound > 1) cfg.sound = 0;
-    if (cfg.vol > 9) cfg.vol = 7;
-    if (cfg.fvol > 9) cfg.fvol = 7;
-    if (cfg.dimLvl > 3) cfg.dimLvl = 0;
-    audio_volume(cfg.vol, cfg.fvol);
-    if (cfg.freq < 400.0 || cfg.freq > 406.0) cfg.freq = 404.5;
-}
-
-// Writes only the settings changed since the last save (the first save after boot writes them all):
-// it runs on every frequency step and settings change, and each NVS write costs time and flash wear.
-static uint32_t setGen = 0; // grows at every save: the web page reloads its settings
-static void saveSettings()
-{
-    setGen++;
-    static Settings saved;
-    static bool savedOnce = false;
-    prefs.begin("rs41poc", false);
-#define SAVE(put, key, field)                                                                                          \
-    if (!savedOnce || cfg.field != saved.field) prefs.put(key, cfg.field)
-#define SAVE_STR(key, field)                                                                                           \
-    if (!savedOnce || strcmp(cfg.field, saved.field)) prefs.putString(key, cfg.field)
-    SAVE(putDouble, "freq", freq);
-    SAVE(putUChar, "bw", bwIdx);
-    SAVE(putBool, "inv", invert);
-    SAVE(putBool, "ainv", autoInvert);
-    SAVE(putBool, "raw", rawLog);
-    SAVE(putUChar, "fsnd", sound);
-    SAVE(putUChar, "vol", vol);
-    SAVE(putUChar, "fvol", fvol);
-    SAVE(putUChar, "dimlv", dimLvl);
-    SAVE(putBool, "shup", shUpload);
-    SAVE(putBool, "shfl", shFlightOnly);
-    SAVE(putUChar, "pos", sharePos);
-    SAVE(putBool, "shmob", shMobile);
-    SAVE(putBool, "aprsup", aprsUp);
-    SAVE(putBool, "aprsfi", aprsFi);
-    SAVE(putBool, "aprsfic", aprsFiCmt);
-    SAVE(putInt, "aprspc", aprsPass);
-    SAVE(putUChar, "stmob", staMob);
-    SAVE(putUChar, "stfix", staFix);
-    SAVE(putUChar, "mobic", mobIcon);
-    SAVE(putBool, "dbg", dbgServer);
-    SAVE(putBool, "webui", webUi);
-    SAVE(putUChar, "apps", apps);
-    SAVE(putBool, "touch", touch);
-    SAVE(putBool, "net", net);
-    SAVE(putBool, "wifips", wifiPs);
-    SAVE(putShort, "tzm", tzMin);
-    SAVE(putUChar, "dst", dst);
-    SAVE(putUChar, "bl", bright);
-    SAVE(putUChar, "th", theme);
-    SAVE(putBool, "full", fullFrames);
-    SAVE(putUChar, "stype", stype);
-    SAVE(putUChar, "scr", dim);
-    SAVE(putUChar, "alock", autoLock);
-    SAVE(putUChar, "tbspd", tbSpeed);
-    SAVE(putUChar, "fixw", fixWait);
-    SAVE(putUChar, "minmv", minMove);
-    SAVE(putUChar, "lnch", launchH);
-    SAVE(putUChar, "nearr", nearR);
-    SAVE(putUChar, "landr", landR);
-    SAVE(putBool, "shlog", shLog);
-    SAVE_STR("ssid", ssid);
-    SAVE_STR("wpass", pass);
-    SAVE_STR("call", call);
-    SAVE_STR("dbgpw", dbgPass);
-#if PRED_SERVER
-    SAVE(putBool, "psrv", psOn);
-    SAVE_STR("psurl", psUrl);
-    SAVE_STR("pstok", psTok);
-#endif
-#undef SAVE
-#undef SAVE_STR
-    prefs.end();
-    saved = cfg;
-    savedOnce = true;
-    audio_volume(cfg.vol, cfg.fvol);
-}
-
-static void setMsg(const char *m);
+float rssiIdle = 0;
+CaptureResult capRes;
 
 // No Wi-Fi name yet: says so and returns true (the setting is not changed).
-static bool needSsid()
+bool needSsid()
 {
     if (cfg.ssid[0]) return false;
-    setMsg("set the Wi-Fi name first (Network tab)");
+    setMsg("set the Wi-Fi name first (Network)");
     return true;
 }
 
 // What radiosondy.info and aprs.fi still miss, or nullptr when ready.
-static const char *aprsMissing()
+const char *aprsMissing()
 {
-    if (!cfg.ssid[0]) return "set the Wi-Fi name first (Network tab)";
+    if (!cfg.ssid[0]) return "set the Wi-Fi name first (Network)";
     if (!aprs_call_ok(cfg.call)) return "callsign for APRS: capitals, e.g. IT9ABC-9";
     if (cfg.aprsPass != aprs_passcode(cfg.call)) return "APRS passcode missing or wrong";
     return nullptr;
 }
 
 // radiosondy.info: Wi-Fi, an APRS callsign and its passcode.
-static bool aprsReady()
+bool aprsReady()
 {
     return cfg.ssid[0] && aprs_call_ok(cfg.call) && cfg.aprsPass == aprs_passcode(cfg.call);
 }
@@ -747,11 +384,11 @@ static char *aprsFiFile = nullptr; // file contents (PSRAM), nullptr: the built-
 static char aprsFiText[APRS_COMMENT_MAX] = "Looking for radiosondes";
 
 // A Wi-Fi network or password typed on the T-Deck is tried at once; joined, it may be saved (0 = no trial).
-static uint32_t wifiTrialMs = 0;
-static char wifiPickSsid[33] = ""; // network picked or typed on the T-Deck, applied with its password
+uint32_t wifiTrialMs = 0;
+char wifiPickSsid[33] = ""; // network picked or typed on the T-Deck, applied with its password
 static bool wifiTrialDown = false; // the previous link has gone (or there was none)
 
-static void pushUploaderCfg()
+void pushUploaderCfg()
 {
     UploaderCfg u = {};
     u.enabled = SH_TELEMETRY_APPROVED && cfg.shUpload;
@@ -784,25 +421,9 @@ static void pushUploaderCfg()
     uploader_configure(u);
 }
 
-// A setting changed: the message (if any), saved, and passed to the Wi-Fi and upload task.
-static void saveSettings();
-static void settingDone(const char *msg = nullptr)
-{
-    if (msg) setMsg(msg);
-    saveSettings();
-    pushUploaderCfg();
-}
-
-static void toggleSetting(bool &v, const char *on, const char *off)
-{
-    v = !v;
-    settingDone(v ? on : off);
-}
-
-
 // SondeHub JSON of a frame, one line, appended to /sondehub/<serial>.json: whole flights for SondeHub's review.
 // Called from the main loop only (handleCapture): a second task on the SD card crashed the T-Deck on 21/11.
-static uint32_t shLogLines = 0;
+uint32_t shLogLines = 0;
 static void shLogWrite(const ShFrame &f)
 {
     if (!sdOk) return;
@@ -822,7 +443,7 @@ static void shLogWrite(const ShFrame &f)
 }
 
 // Last received position survives a reboot (dead battery, crash) so the landing site is not lost.
-static void saveLastPos()
+void saveLastPos()
 {
     prefs.begin("rs41last", false);
     prefs.putDouble("lat", track.lat);
@@ -854,15 +475,15 @@ static void loadLastPos()
 }
 
 // ---- Sonde type: fixed in the settings, from a preset of this frequency, or taking turns (AUTO) ----
-static Preset *plist; // PRESET_MAX presets in PSRAM (psramArrays)
-static int nPlist = 0;
+Preset *plist; // PRESET_MAX presets in PSRAM (psramArrays)
+int nPlist = 0;
 static int curPreset = -1; // preset chosen from the list (kept across restarts); -1: none, automatic
-static uint8_t rxType = ST_RS41; // what the radio listens for now
+uint8_t rxType = ST_RS41; // what the radio listens for now
 
 static uint32_t freqKhz() { return (uint32_t)lround(cfg.freq * 1000.0); }
 
 // The chosen preset while the radio is on its frequency, -1 otherwise.
-static int activePreset()
+int activePreset()
 {
     return curPreset >= 0 && curPreset < nPlist && plist[curPreset].khz == freqKhz() ? curPreset : -1;
 }
@@ -870,11 +491,11 @@ static int activePreset()
 static uint8_t presetTypeHere()
 {
     int i = activePreset();
-    return i >= 0 ? plist[i].type : ST_AUTO;
+    return i >= 0 ? plist[i].type : (uint8_t)ST_AUTO;
 }
 
 // AUTO with no preset type in use: the decoders take turns until a frame is decoded.
-static bool typeRotates() { return cfg.stype == ST_AUTO && presetTypeHere() == ST_AUTO; }
+bool typeRotates() { return cfg.stype == ST_AUTO && presetTypeHere() == ST_AUTO; }
 
 static uint8_t wantedType()
 {
@@ -885,31 +506,43 @@ static uint8_t wantedType()
 
 static void decodersReset();
 
+// Frequency correction and narrow filter for the RS41 (afc.h): bench settings, off and not saved.
+Afc afc;
+uint8_t afcBwSearch = 6, afcBwLock = 4; // indexes of Sx1262::BW_KHZ: 19.5 and 11.7 kHz
+
+static bool afcActive() { return afc.cfg.mode != AFC_OFF && rxType == ST_RS41 && !scanning; }
+static uint8_t rxBwIdx() { return afcActive() ? (afc.narrow ? afcBwLock : afcBwSearch) : cfg.bwIdx; }
+static double rxFreq() { return cfg.freq + (afcActive() ? afc_tune_khz(&afc) / 1000.0 : 0.0); }
+// Between frames, after the correction or the filter changed.
+static void afcRetune() { cap.retune(rxFreq(), Sx1262::BW_CODE[rxBwIdx()]); }
+
 // keepPol: the polarity was just switched on purpose (automatic switch, scan); otherwise, with automatic
 // polarity, the type starts with the one that last decoded it.
-static void applyRadio(bool keepPol = false)
+void applyRadio(bool keepPol)
 {
     if (!radioOk) return;
     static uint32_t tunedKhz = 0;
     if (freqKhz() != tunedKhz) { // another frequency, maybe another sonde: no serial or fix carried over
         tunedKhz = freqKhz();
         decodersReset();
+        afc_reset(&afc);
     }
     rxType = wantedType();
     if (!keepPol) {
         tuneMs = millis();
         firstOkMs = 0;
+        afc_reset(&afc);
     }
     if (!keepPol && cfg.autoInvert) {
         cfg.invert = polInv[rxType];
         polFlips = 0;
     }
     cap.setFullFrames(cfg.fullFrames);
-    cap.configure(rxType, cfg.freq, Sx1262::BW_CODE[cfg.bwIdx], cfg.invert);
+    cap.configure(rxType, rxFreq(), Sx1262::BW_CODE[rxBwIdx()], cfg.invert);
     lastInvertToggle = millis(); // after any change the automatic switch waits a full dwell
 }
 
-static void resetStats()
+void resetStats()
 {
     stats = Stats();
     haveLast = false;
@@ -929,20 +562,17 @@ static void savePoll()
     }
 }
 
-static void radioChanged()
+void radioChanged()
 {
     applyRadio();
     saveSoon();
     resetStats();
 }
 
-// Last log lines in PSRAM, served by the debug server.
-#define LOG_RING_LINES 60
-#define LOG_RING_LEN 420
-static char *logRing = nullptr;
-static int logRingNext = 0, logRingCount = 0;
+char *logRing = nullptr;
+int logRingNext = 0, logRingCount = 0;
 
-static void logRemember(const char *line)
+void logRemember(const char *line)
 {
     if (!logRing) logRing = (char *)ps_calloc(LOG_RING_LINES, LOG_RING_LEN);
     if (!logRing) return;
@@ -951,7 +581,7 @@ static void logRemember(const char *line)
     if (logRingCount < LOG_RING_LINES) logRingCount++;
 }
 
-static void logLine(const char *path, const char *line)
+void logLine(const char *path, const char *line)
 {
     Serial.println(line);
     logRemember(line);
@@ -962,32 +592,19 @@ static void logLine(const char *path, const char *line)
     f.close();
 }
 
-// n bytes as hexadecimal text at out (2n characters and the terminator).
-static void hexInto(char *out, const uint8_t *d, int n)
-{
-    static const char *H = "0123456789abcdef";
-    for (int i = 0; i < n; i++) {
-        out[2 * i] = H[d[i] >> 4];
-        out[2 * i + 1] = H[d[i] & 0xF];
-    }
-    out[2 * n] = 0;
-}
-
 // ---- Screen timeout: after a while without input the display switches off, or is dimmed, to save the
 // battery. Radio, GPS, logs, apps and sounds keep working; switched off, the redraws stop too.
 static const uint16_t SCREEN_OFF_S[4] = {0, 60, 300, 600};
 static uint32_t lastActivityMs = 0;
-static bool dimmed = false; // screen off or dimmed: the first key or touch only wakes it
+bool dimmed = false; // screen off or dimmed: the first key or touch only wakes it
 
 // ---- Screen lock (v0.84, trackball from v0.86): the trackball held 1.5 s locks and unlocks keyboard, trackball
 // and touch (radio, alarms, uploads
 // keep working). Never saved: unlocked at every start. Optional automatic lock after a time without input.
 static const uint16_t AUTOLOCK_S[4] = {0, 60, 120, 300};
-static const uint8_t TB_EDGES[3] = {2, 4, 6}; // trackball speed: fast, medium, slow
-static bool screenLocked = false;
+const uint8_t TB_EDGES[3] = {2, 4, 6}; // trackball speed: fast, medium, slow
+bool screenLocked = false;
 static uint32_t lastInputMs = 0; // last key, trackball or touch (messages and alarms do not count)
-static void blSet(uint8_t level);
-static void drawUi();
 
 // Something happened that the user should see: screen on again. True when it was off.
 static bool wakeScreen()
@@ -1008,15 +625,14 @@ static void dimPoll()
     blSet(!cfg.dimLvl ? 0 : l ? l : 1);
 }
 
-static void setMsg(const char *m)
+void setMsg(const char *m)
 {
     snprintf(uiMsg, sizeof(uiMsg), "%s", m);
     uiMsgMs = millis();
     wakeScreen(); // messages (alarms included) wake the screen, already showing this message
 }
 
-static void setMsgf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-static void setMsgf(const char *fmt, ...)
+void setMsgf(const char *fmt, ...)
 {
     char m[sizeof(uiMsg)];
     va_list ap;
@@ -1026,7 +642,7 @@ static void setMsgf(const char *fmt, ...)
     setMsg(m);
 }
 
-static bool msgActive()
+bool msgActive()
 {
     return uiMsg[0] && millis() - uiMsgMs < UI_MSG_MS;
 }
@@ -1057,9 +673,9 @@ static void putFile(void *ctx, const char *s)
 // Rebuilds /sonde/<ID>.kml from the CSV of the sonde currently received. Blocks while it runs.
 // Serial of the sonde being hunted (heard by radio or followed on SondeHub), "" for none or a typed target.
 // The last capture is not used: a failed one has no serial, and the name would flicker on a weak signal.
-static const char *huntId() { return track.have && !track.manual ? track.id : ""; }
+const char *huntId() { return track.have && !track.manual ? track.id : ""; }
 
-static void exportKml()
+void exportKml()
 {
     if (!sdOk) return setMsg("KML: no SD card");
     const char *id = huntId();
@@ -1109,12 +725,13 @@ static void exportKml()
 // ---- Decoding of a capture ----
 
 // The received bytes follow the sync word; what is missing (255-byte packets) is rebuilt by erasure decoding.
+static uint8_t capFrame[RS41_EXT_LEN]; // last RS41 frame, corrected when decoding worked
+
 static bool decodeCapture(const CaptureResult &c, Rs41Result *res)
 {
-    static uint8_t fr[RS41_EXT_LEN];
-    memset(fr, 0, sizeof(fr));
-    rs41_raw_to_frame(c.p1, c.n1, c.invert, fr);
-    return rs41_decode(fr, RS41_HDR_LEN + c.n1, res, true);
+    memset(capFrame, 0, sizeof(capFrame));
+    rs41_raw_to_frame(c.p1, c.n1, c.invert, capFrame);
+    return rs41_decode(capFrame, RS41_HDR_LEN + c.n1, res, true);
 }
 
 // The other types fill the RS41 record, so tracking, logs and apps work the same way for every sonde.
@@ -1199,46 +816,6 @@ static bool decodeImet54(const CaptureResult &c, Rs41Result *res)
     res->frameLen = f.bytes;
     recordFix(res, f.model, f.id, f.gpsValid, f.lat, f.lon, f.alt, f.vH, f.dir, f.vV, 0); // time of day only
     res->frameNb = (uint16_t)f.secOfDay;
-    return true;
-}
-
-// ---- Display ----
-
-static void uiLine(int row, uint16_t color, const String &text)
-{
-    const int h = 16; // 13 rows end above the bottom bar
-    gfx.setTextColor(color, UI_BG);
-    gfx.setTextPadding(320);
-    gfx.drawString(text, 2, 2 + row * h, 2);
-}
-
-// Battery, temperature and config data collected from the calibration subframes.
-// RS41 temperature ("12.3C" or "--") and kill timer ("12m", with seconds while counting down, "off", "?").
-static void rs41TempKill(char t[12], char kill[16], bool seconds)
-{
-    float degC;
-    int kt, cd;
-    snprintf(t, 12, "--");
-    snprintf(kill, 16, "?");
-    if (rs41_temperature(&calib, &last, &degC)) snprintf(t, 12, "%.1fC", degC);
-    if (rs41_calib_countdown(&calib, &cd) && cd >= 0) {
-        if (seconds) snprintf(kill, 16, "%dm%02ds", cd / 60, cd % 60);
-        else snprintf(kill, 16, "%dm", cd / 60);
-    } else if (rs41_calib_kill_timer(&calib, &kt)) {
-        if (kt < 0) snprintf(kill, 16, "off");
-        else snprintf(kill, 16, "%dm", kt / 60);
-    }
-}
-
-static bool sondeStatusText(char *b, size_t n)
-{
-    b[0] = 0;
-    if (!haveLast || !last.frameCrcOk) return false;
-    char t[12], tx[12] = "--", kill[16];
-    uint32_t khz;
-    rs41TempKill(t, kill, true);
-    if (rs41_calib_freq_khz(&calib, &khz)) snprintf(tx, sizeof(tx), "%.3f", khz / 1000.0);
-    snprintf(b, n, "%.1fV %s cal %d/%d TX %s kill %s", last.battV, t, calib.nHave, RS41_CAL_FRAMES, tx, kill);
     return true;
 }
 
@@ -1471,7 +1048,7 @@ static void pollGps()
 
 static uint32_t fixGoodSince = 0; // start of the current good GPS fix, 0 = none
 
-static bool myFixOk()
+bool myFixOk()
 {
     return gpsSeen && nmea.fix.valid && millis() - gpsFixMs < GPS_FIX_MAX_AGE_MS;
 }
@@ -1487,16 +1064,16 @@ static bool fixStable() { return fixGoodSince && millis() - fixGoodSince >= FIX_
 #define AID_POS_SONDE_ACC_M 100000UL
 #define AID_POS_SAVED_ACC_M 300000UL
 static bool ntpStarted = false;
-static bool myPosSaved = false;
-static double myLat = 0, myLon = 0;
+bool myPosSaved = false;
+double myLat = 0, myLon = 0;
 static float myAltEll = 0;
 static uint32_t myPosSaveMs = 0;
-static uint32_t firstFixMs = 0;
-static bool aidSent = false;
+uint32_t firstFixMs = 0;
+bool aidSent = false;
 static uint32_t aidMs = 0;
-static char aidText[48] = "";
+char aidText[48] = "";
 
-static bool netTimeOk()
+bool netTimeOk()
 {
     return time(nullptr) > 1700000000;
 }
@@ -1691,13 +1268,13 @@ static uint32_t nowUnix()
     return 0;
 }
 
-static int localOffsetS(uint32_t t)
+int localOffsetS(uint32_t t)
 {
     return tz_offset_s(t, cfg.tzMin, cfg.dst);
 }
 
 // "21:36" in local time, "--:--" when the time is unknown. withSec adds the seconds.
-static void localClock(char *b, size_t n, bool withSec)
+void localClock(char *b, size_t n, bool withSec)
 {
     uint32_t t = nowUnix();
     if (!t) {
@@ -1710,7 +1287,7 @@ static void localClock(char *b, size_t n, bool withSec)
 }
 
 // DST row: "off", "on", "auto: summer" (the season shown once the time is known).
-static const char *dstName()
+const char *dstName()
 {
     if (cfg.dst == TZ_DST_OFF) return "off";
     if (cfg.dst == TZ_DST_ON) return "on";
@@ -1726,7 +1303,7 @@ static const char *dstName()
 #define HEADING_KEEP_MS 15000
 static bool hdAnchor = false;
 static double hdLat = 0, hdLon = 0;
-static float ownHeading = 0;
+float ownHeading = 0;
 static uint32_t ownHeadingMs = 0;
 
 static void updateOwnHeading()
@@ -1759,705 +1336,15 @@ static void updateOwnHeading()
     }
 }
 
-static bool ownHeadingOk()
+bool ownHeadingOk()
 {
     return myFixOk() && ownHeadingMs && millis() - ownHeadingMs < HEADING_KEEP_MS;
-}
-
-// ---- Hunt screen ----
-
-#define ARROW_CX 258
-#define ARROW_CY 70
-#define ARROW_R 44
-
-static void huntText(int x, int y, int w, uint8_t font, uint16_t color, const char *text)
-{
-    gfx.setTextColor(color, UI_BG);
-    gfx.setTextPadding(w);
-    gfx.drawString(text, x, y, font);
-}
-
-// One line centred on the screen; the rest of the row is cleared.
-static void centerText(int y, uint8_t font, uint16_t color, const char *text)
-{
-    gfx.setTextColor(color, UI_BG);
-    gfx.setTextDatum(TC_DATUM);
-    gfx.setTextPadding(320);
-    gfx.drawString(text, 160, y, font);
-    gfx.setTextDatum(TL_DATUM);
-}
-
-// ---- Cards and status bar ----
-
-// Lists that scroll to keep the selected row visible: first row shown, and the selected row's background.
-static int listTop(int focus, int rows) { return focus >= rows ? focus - rows + 1 : 0; }
-static void rowHighlight(int y, int h) { gfx.fillRect(6, y - 1, 308, h, UI_LINE); }
-#define POP_Y0 28    // lists over the settings page (presets, time zones): first row
-#define POP_ROW_H 20 // and row height
-// Row of a popup list under a tap at y, -1 above the list.
-static int popRowAt(int y, int top) { return y >= POP_Y0 - 1 ? top + (y - POP_Y0 + 1) / POP_ROW_H : -1; }
-
-// Tab bars (settings, SondeHub page): four tabs 80 px wide under the status bar.
-#define TAB_Y 22
-#define TAB_H 18
-static bool tabHit(int y) { return y >= TAB_Y && y < TAB_Y + TAB_H; }
-static void drawTab(int t, const char *label, bool on)
-{
-    gfx.fillRoundRect(t * 80 + 2, TAB_Y, 76, TAB_H, 4, on ? UI_LINE : UI_PANEL);
-    gfx.setTextDatum(TC_DATUM);
-    gfx.setTextPadding(0);
-    gfx.setTextColor(on ? UI_TEXT : UI_LABEL, on ? UI_LINE : UI_PANEL);
-    gfx.drawString(label, t * 80 + 40, TAB_Y + 2, 2);
-    gfx.setTextDatum(TL_DATUM);
-}
-
-static void cardFrame(int x, int y, int w, int h)
-{
-    gfx.fillRoundRect(x, y, w, h, 5, UI_PANEL);
-}
-
-// Panel of a list opened over the settings page: the tab bar under it is cleared first, else its edges
-// show at the sides and in the rounded corners.
-static void popFrame()
-{
-    gfx.fillRect(0, 21, 320, 193, UI_BG);
-    cardFrame(4, 21, 312, 193);
-}
-
-static void cardText(int x, int y, int w, uint8_t font, uint16_t color, const char *text)
-{
-    gfx.setTextColor(color, UI_PANEL);
-    gfx.setTextPadding(w);
-    gfx.drawString(text, x, y, font);
-}
-
-// ---- A Yes / No question over any page. No is chosen until the user moves to Yes: Enter or a tap
-// outside the buttons answer No, y / n answer at once. ----
-enum { ASK_NONE, ASK_SAVE_PRESET, ASK_DELETE_PRESET, ASK_UPLOAD_SH, ASK_UPLOAD_APRS, ASK_SAVE_WIFI, ASK_DELETE_WIFI,
-       ASK_UPLOAD_APRSFI, ASK_SCAN_FOUND, ASK_UPLOAD_PS, ASK_GPS_RESET, ASK_MAPDL, ASK_MAPDL_STOP, ASK_SAVED_WIFI };
-static uint8_t askKind = ASK_NONE;
-static bool askYes = false; // the button in focus
-static char askLine1[48] = "", askLine2[160] = ""; // line 2 may hold several lines ('\n')
-static uint8_t askExtra = 0;                           // lines of line 2 after the first
-static char askAltKey = 0; // a third answer, by a key only (e.g. 'm'); 0 = none
-#define ASK_X 20
-#define ASK_Y 64
-#define ASK_W 280
-#define ASK_LINE_H 16
-#define ASK_H (104 + ASK_LINE_H * askExtra)
-#define ASK_BTN_Y (ASK_Y + 62 + ASK_LINE_H * askExtra)
-#define ASK_BTN_W 100
-#define ASK_BTN_H 30
-#define ASK_YES_X (ASK_X + 28)
-#define ASK_NO_X (ASK_X + ASK_W - 28 - ASK_BTN_W)
-
-static void askOpen(uint8_t kind, const char *line1, const char *line2)
-{
-    askKind = kind;
-    askYes = false;
-    snprintf(askLine1, sizeof(askLine1), "%s", line1);
-    snprintf(askLine2, sizeof(askLine2), "%s", line2);
-    askExtra = 0;
-    for (const char *s = askLine2; *s; s++) askExtra += *s == '\n';
-    askAltKey = 0;
-}
-
-// The same with a third answer on a key, told in line 2; Yes in focus when yesFirst.
-static void askOpenKey(uint8_t kind, const char *line1, const char *line2, char key, bool yesFirst)
-{
-    askOpen(kind, line1, line2);
-    askAltKey = key;
-    askYes = yesFirst;
-}
-
-static void drawAsk()
-{
-    gfx.fillRoundRect(ASK_X - 2, ASK_Y - 2, ASK_W + 4, ASK_H + 4, 7, UI_LINE);
-    gfx.fillRoundRect(ASK_X, ASK_Y, ASK_W, ASK_H, 6, UI_PANEL);
-    gfx.setTextDatum(TC_DATUM);
-    gfx.setTextPadding(0);
-    gfx.setTextColor(UI_TEXT, UI_PANEL);
-    gfx.drawString(askLine1, ASK_X + ASK_W / 2, ASK_Y + 10, 2);
-    gfx.setTextColor(UI_LABEL, UI_PANEL);
-    {
-        char l[sizeof(askLine2)];
-        snprintf(l, sizeof(l), "%s", askLine2);
-        int y = ASK_Y + 32;
-        for (char *s = strtok(l, "\n"); s; s = strtok(nullptr, "\n"), y += ASK_LINE_H)
-            gfx.drawString(s, ASK_X + ASK_W / 2, y, 2);
-    }
-    for (int b = 0; b < 2; b++) {
-        bool yes = b == 0, on = yes == askYes;
-        int x = yes ? ASK_YES_X : ASK_NO_X;
-        gfx.fillRoundRect(x, ASK_BTN_Y, ASK_BTN_W, ASK_BTN_H, 5, on ? UI_ACCENT : UI_BG);
-        gfx.setTextColor(on ? UI_BG : UI_TEXT, on ? UI_ACCENT : UI_BG);
-        gfx.drawString(yes ? "Yes (y)" : "No (n)", x + ASK_BTN_W / 2, ASK_BTN_Y + 7, 2);
-    }
-    gfx.setTextDatum(TL_DATUM);
-}
-
-// Right-aligned at xr.
-static void cardTextR(int xr, int y, int w, uint8_t font, uint16_t color, const char *text)
-{
-    gfx.setTextDatum(TR_DATUM);
-    cardText(xr, y, w, font, color, text);
-    gfx.setTextDatum(TL_DATUM);
-}
-
-// T-Deck battery, 0..100 %. The ADC pin sees half the cell voltage.
-static float deckBattV = 0; // smoothed cell voltage, also reported to the apps
-
-// Battery: sampled once a second from the loop (the same smoothing on every page and with the screen off).
-static void battPoll()
-{
-    static uint32_t lastMs = 0;
-    if (lastMs && millis() - lastMs < 1000) return;
-    lastMs = millis();
-    float now = analogReadMilliVolts(BOARD_BAT_ADC) * 2 / 1000.0f;
-    float &v = deckBattV;
-    v = v == 0 ? now : 0.9f * v + 0.1f * now;
-}
-
-static int deckBattPct()
-{
-    if (deckBattV == 0) battPoll();
-    int p = (int)((deckBattV - 3.3f) / 0.9f * 100.0f);
-    return p < 0 ? 0 : p > 100 ? 100 : p;
-}
-
-// Status bar places (x, pixels): every tag keeps its own place, empty when off, so nothing moves.
-#define SB_SER_X 78  // sonde serial
-#define SB_SER_W 86
-#define SB_WEB_X 168 // WEB / DBG / padlock
-#define SB_UP_X 198  // RS (radiosondy.info) / SH (SondeHub)
-#define SB_FI_X 218  // FI (aprs.fi)
-#define SB_GPS_X 238
-#define SB_BT_X 266
-#define SB_SCROLL_PX_S 15    // long serial: scroll speed
-#define SB_SCROLL_HOLD 2000  // ms still at the start
-#define SB_SCROLL_GAP 24     // pixels between the end and the next start
-
-// A tag centred in its place of w pixels.
-static void barTag(int x, int w, uint16_t color, const char *text)
-{
-    gfx.setTextDatum(TC_DATUM);
-    gfx.setTextPadding(0);
-    gfx.setTextColor(color, UI_PANEL);
-    gfx.drawString(text, x + w / 2, 2, 2);
-    gfx.setTextDatum(TL_DATUM);
-}
-
-// A text in a box of w pixels at (x, y): when it does not fit (or always, with force) it scrolls slowly, clipped to
-// the box. Still for SB_SCROLL_HOLD ms from sinceMs, then it moves and starts again after a gap. The position comes
-// from the time, so the regular redraws move it. Colours: the caller's setTextColor().
-static void drawScrolling(const char *t, int x, int y, int w, uint8_t font, uint32_t sinceMs, bool force = false)
-{
-    int tw = gfx.textWidth(t, font);
-    int off = 0;
-    bool scroll = force || tw > w;
-    if (scroll) {
-        uint32_t cycle = SB_SCROLL_HOLD + (uint32_t)(tw + SB_SCROLL_GAP) * 1000 / SB_SCROLL_PX_S;
-        uint32_t ph = (millis() - sinceMs) % cycle;
-        off = ph < SB_SCROLL_HOLD ? 0 : (int)((ph - SB_SCROLL_HOLD) * SB_SCROLL_PX_S / 1000);
-    }
-    gfx.setTextDatum(TL_DATUM);
-    gfx.setTextPadding(0);
-    gfx.setViewport(x, y, w, gfx.fontHeight(font));
-    gfx.drawString(t, -off, 0, font);
-    if (scroll && off > 0) gfx.drawString(t, tw + SB_SCROLL_GAP - off, 0, font);
-    gfx.resetViewport();
-}
-
-// The serial in its place; one longer than 8 characters (or wider than the place) scrolls, never over the tags.
-static void drawSerial(const char *t)
-{
-    static char shown[24] = "";
-    static uint32_t startMs = 0;
-    if (strcmp(shown, t)) {
-        snprintf(shown, sizeof(shown), "%s", t);
-        startMs = millis();
-    }
-    gfx.setTextColor(UI_TEXT, UI_PANEL);
-    drawScrolling(t, SB_SER_X, 2, SB_SER_W, 2, startMs, strlen(t) > 8);
-}
-
-static bool searchInBox();
-
-static void drawStatusBar()
-{
-    char b[96];
-    gfx.fillRect(0, 0, 320, 20, UI_PANEL);
-    if (textEditing && !wifiPassOpen && !searchInBox()) {
-        // The label, then the end of what is typed: a long URL, token or password keeps its cursor in view.
-        snprintf(b, sizeof(b), "%s> ", EDIT_LABEL[editKind]);
-        int lw = gfx.textWidth(b, 2);
-        char t[72];
-        snprintf(t, sizeof(t), "%s_", textInput.c_str());
-        fitText(t, 2, 312 - lw, true);
-        snprintf(b + strlen(b), sizeof(b) - strlen(b), "%s", t);
-        cardText(4, 2, 316, 2, UI_MSG, b);
-        return;
-    }
-    // Frame light: green while frames arrive, then the warning colour, then red when they stop.
-    uint32_t age = millis() - lastOkMs;
-    uint16_t dot = !haveLast ? UI_LINE : age < 1500 ? UI_GOOD : age < 10000 ? UI_WARN : UI_BAD;
-    gfx.fillCircle(9, 10, 4, dot);
-    snprintf(b, sizeof(b), "%.3f", cfg.freq);
-    cardText(18, 2, 50, 2, UI_ACCENT, b);
-    if (!radioOk) cardText(SB_SER_X, 2, SB_SER_W, 2, UI_BAD, "RADIO ERR");
-    else {
-        snprintf(b, sizeof(b), "%s", track.manual ? "TARGET" : huntId()[0] ? huntId() : "no sonde");
-        drawSerial(b);
-    }
-    if (screenLocked) { // padlock in place of WEB / DBG
-        int lx = SB_WEB_X + 7;
-        gfx.drawRoundRect(lx + 2, 2, 10, 12, 4, UI_WARN); // shackle
-        gfx.drawRoundRect(lx + 3, 3, 8, 10, 3, UI_WARN);
-        gfx.fillRoundRect(lx, 8, 14, 10, 2, UI_WARN); // body
-        gfx.fillRect(lx + 6, 11, 2, 4, UI_PANEL);     // keyhole
-    } else if (cfg.dbgServer || cfg.webUi) {
-        barTag(SB_WEB_X, 26, UI_ACCENT, cfg.dbgServer ? "DBG" : "WEB");
-    }
-    // Uploads, each in its own place so nothing moves: radiosondy.info and SondeHub share one (SondeHub is
-    // suspended; both on: stacked in the small font), aprs.fi has its own.
-    if (cfg.aprsUp && cfg.shUpload) {
-        gfx.setTextPadding(0);
-        gfx.setTextDatum(TC_DATUM);
-        gfx.setTextColor(UI_BAD, UI_PANEL);
-        gfx.drawString("RS", SB_UP_X + 9, 1, 1);
-        gfx.drawString("SH", SB_UP_X + 9, 11, 1);
-        gfx.setTextDatum(TL_DATUM);
-    } else if (cfg.aprsUp || cfg.shUpload) {
-        barTag(SB_UP_X, 18, UI_BAD, cfg.aprsUp ? "RS" : "SH");
-    }
-    if (cfg.aprsFi) barTag(SB_FI_X, 18, UI_BAD, "FI");
-    if (gpsSeen) snprintf(b, sizeof(b), "G%u", nmea.fix.sats);
-    else snprintf(b, sizeof(b), "G--");
-    cardText(SB_GPS_X, 2, 26, 2, myFixOk() ? UI_GOOD : gpsSeen ? UI_WARN : UI_LABEL, b);
-    if (cfg.apps) {
-        // BT: grey while waiting, blue once an app is linked (Bluetooth or the Wi-Fi rdz link).
-        BleStatus bs;
-        ble_status(&bs);
-        bool linked = bs.subscribed || rdz_link_client();
-        barTag(SB_BT_X, 18, linked ? UI_BT : UI_LABEL, "BT");
-    }
-    int pct = deckBattPct();
-    int w = pct * 18 / 100;
-    gfx.drawRect(286, 5, 22, 10, UI_DIM);
-    gfx.fillRect(308, 8, 2, 4, UI_DIM);
-    gfx.fillRect(288, 7, w, 6, pct > 30 ? UI_GOOD : pct > 15 ? UI_WARN : UI_BAD);
-    gfx.fillRect(288 + w, 7, 18 - w, 6, UI_PANEL);
-}
-
-// ---- Bottom bar: Back on the left, Home on the right, the page's text in between ----
-#define NAV_Y 216 // the pages end by row 215: buttons and text (217-234) sit in the middle of the space below
-#define NAV_BTN_W 36
-#define NAV_HIT_Y 206 // touch areas reach a bit above the bar: easier to hit with a finger
-#define NAV_HIT_W 52
-
-// Text for the bottom bar; a pending message wins over it when the bar is drawn.
-static void bottomLine(const char *text, uint16_t color)
-{
-    snprintf(navText, sizeof(navText), "%s", text);
-    navColor = color;
-}
-
-static void drawNavBar()
-{
-    gfx.fillRect(0, NAV_Y, 320, 240 - NAV_Y, UI_BG);
-    if (screen != SCR_HOME) {
-        // Back: a left-pointing arrow.
-        gfx.fillRoundRect(2, NAV_Y + 1, NAV_BTN_W, 18, 4, UI_PANEL);
-        gfx.fillTriangle(12, NAV_Y + 10, 20, NAV_Y + 4, 20, NAV_Y + 16, UI_ACCENT);
-        gfx.fillRect(20, NAV_Y + 8, 9, 4, UI_ACCENT);
-        // Home: a small house.
-        int hx = 320 - 2 - NAV_BTN_W;
-        gfx.fillRoundRect(hx, NAV_Y + 1, NAV_BTN_W, 18, 4, UI_PANEL);
-        int cx = hx + NAV_BTN_W / 2;
-        gfx.fillTriangle(cx - 8, NAV_Y + 10, cx, NAV_Y + 3, cx + 8, NAV_Y + 10, UI_ACCENT);
-        gfx.fillRect(cx - 5, NAV_Y + 10, 10, 7, UI_ACCENT);
-        gfx.fillRect(cx - 1, NAV_Y + 13, 3, 4, UI_PANEL);
-    }
-    bool m = msgActive();
-    int x = screen == SCR_HOME ? 6 : NAV_BTN_W + 8;
-    int w = screen == SCR_HOME ? 308 : 320 - 2 * (NAV_BTN_W + 8);
-    if (!sdOk) {
-        // No card (or a broken one): NO SD blinking at the right, just before the place of Home, on every page. Its
-        // place stays reserved while it is off, so the page text does not move.
-        int xr = 320 - 2 - NAV_BTN_W - 4;
-        if ((millis() / 600) % 2 == 0) {
-            gfx.setTextDatum(TR_DATUM);
-            gfx.setTextPadding(0);
-            gfx.setTextColor(UI_BAD, UI_BG);
-            gfx.drawString("NO SD", xr, NAV_Y + 2, 2);
-            gfx.setTextDatum(TL_DATUM);
-        }
-        w = xr - gfx.textWidth("NO SD", 2) - 6 - x;
-    }
-    gfx.setTextColor(m ? UI_MSG : navColor, UI_BG);
-    gfx.setTextPadding(w);
-    gfx.setViewport(x, NAV_Y, w, 240 - NAV_Y); // long texts are cut, they do not run over the buttons
-    gfx.drawString(m ? uiMsg : navText, 0, 2, 2);
-    gfx.resetViewport();
-    gfx.setTextPadding(0);
-}
-
-// Compass ring with the pointing arrow.
-// angleDeg, northDeg: clockwise from screen top (northDeg is minus the direction of travel, or 0 in N UP).
-static void drawArrow(bool have, double angleDeg, bool headingUp, double northDeg)
-{
-    auto px = [&](float ang, float r) { return (int)lroundf(ARROW_CX + sinf(ang) * r); };
-    auto py = [&](float ang, float r) { return (int)lroundf(ARROW_CY - cosf(ang) * r); };
-    gfx.fillCircle(ARROW_CX, ARROW_CY, ARROW_R, UI_PANEL);
-    gfx.drawCircle(ARROW_CX, ARROW_CY, ARROW_R, UI_LINE);
-    gfx.drawCircle(ARROW_CX, ARROW_CY, ARROW_R - 1, UI_LINE);
-    float north = (float)geo_norm360(northDeg) * DEG_TO_RAD;
-    for (int d = 0; d < 360; d += 30) {
-        float a = north + d * DEG_TO_RAD;
-        float inner = d % 90 == 0 ? ARROW_R - 9 : ARROW_R - 6;
-        gfx.drawLine(px(a, ARROW_R - 3), py(a, ARROW_R - 3), px(a, inner), py(a, inner), UI_LABEL);
-    }
-    // Cardinal points just inside the ticks; N stands out.
-    static const char *const CARD[4] = {"N", "E", "S", "W"};
-    gfx.setTextDatum(MC_DATUM);
-    gfx.setTextPadding(0);
-    for (int k = 0; k < 4; k++) {
-        float a = north + k * (PI / 2);
-        gfx.setTextColor(k == 0 ? UI_BAD : UI_LABEL, UI_PANEL);
-        gfx.drawString(CARD[k], px(a, ARROW_R - 15), py(a, ARROW_R - 15), k == 0 ? 2 : 1);
-    }
-    gfx.setTextDatum(TL_DATUM);
-    if (headingUp) { // marker of the direction of travel, at the top
-        gfx.fillTriangle(ARROW_CX, ARROW_CY - ARROW_R + 4, ARROW_CX - 5, ARROW_CY - ARROW_R - 5, ARROW_CX + 5,
-                         ARROW_CY - ARROW_R - 5, UI_ACCENT);
-    }
-    if (have) {
-        int step = ((int)lround(geo_norm360(angleDeg) / 3.0) * 3) % 360; // 3-degree steps: no jitter
-        float a = (float)step * DEG_TO_RAD;
-        float rt = ARROW_R - 12, rw = ARROW_R * 0.55f, rn = ARROW_R * 0.2f;
-        uint16_t col = headingUp ? UI_GOOD : UI_POS;
-        int tx = px(a, rt), ty = py(a, rt);
-        int nx = px(a + PI, rn), ny = py(a + PI, rn);
-        gfx.fillTriangle(tx, ty, px(a + 2.6f, rw), py(a + 2.6f, rw), nx, ny, col);
-        gfx.fillTriangle(tx, ty, px(a - 2.6f, rw), py(a - 2.6f, rw), nx, ny, col);
-    }
-    gfx.fillCircle(ARROW_CX, ARROW_CY, 3, UI_BG);
-}
-
-static bool trackStale()
-{
-    return !track.manual && !track.restored && millis() - track.ms > 10000;
-}
-
-static void ageText(char *b, size_t n)
-{
-    if (track.manual) snprintf(b, n, "manual target");
-    else if (track.restored) snprintf(b, n, "saved position");
-    else snprintf(b, n, "age %lu s", (unsigned long)((millis() - track.ms) / 1000));
-}
-
-// What the receiver is listening for, while no frame has been decoded.
-static const char *waitText()
-{
-    static char b[40];
-    if (typeRotates()) snprintf(b, sizeof(b), "listening: %s (auto)", sonde_type_name(rxType));
-    else snprintf(b, sizeof(b), "waiting for %s frames", sonde_type_name(rxType));
-    return b;
-}
-
-// Battery, temperature, kill timer, ozone and calibration of the last frame (Hunt page and web).
-static void sondeInfoLine(char *b, size_t n)
-{
-    if (haveLast && last.frameCrcOk && last.sondeType != ST_RS41) {
-        if (last.battV > 0) snprintf(b, n, "%s  %.1fV", last.model, last.battV);
-        else snprintf(b, n, "%s", last.model);
-    } else if (haveLast && last.frameCrcOk) {
-        char t[12], kill[16];
-        rs41TempKill(t, kill, false);
-        int k = last.o3Valid ? snprintf(b, n, "%.1fV %s kill %s O3 %.1f", last.battV, t, kill, last.o3Mpa)
-                             : snprintf(b, n, "%.1fV  %s  kill %s", last.battV, t, kill);
-        if (calib.nHave < RS41_CAL_FRAMES && k > 0 && (size_t)k < n) snprintf(b + k, n - k, "  cal %d", calib.nHave);
-    } else {
-        b[0] = 0;
-    }
-}
-
-// Altitude (on the ellipsoid) below which the sonde drops under the radio horizon, -1 when not worth saying.
-// 4/3 earth radio horizon, observer 2 m above ground, flat terrain at own altitude.
-static double signalLostM(double sdist)
-{
-    if (sdist < 0) return -1;
-    double reach = sdist / 1000.0 / 4.12 - 1.41;
-    double hLost = reach > 0 ? reach * reach : 0;
-    return hLost > 20 ? nmea.fix.altM + nmea.fix.geoidSepM + hLost : -1;
-}
-
-static void drawHunt()
-{
-    char b[96];
-    bool me = myFixOk();
-    const GpsFix &g = nmea.fix;
-
-    cardFrame(4, 24, 192, 94);
-    cardFrame(4, 122, 116, 44);
-    cardFrame(124, 122, 96, 44);
-    cardFrame(224, 122, 92, 44);
-    cardFrame(4, 170, 172, 42);
-    cardFrame(180, 170, 64, 42);
-    cardFrame(248, 170, 68, 42);
-    cardText(10, 126, 0, 1, UI_LABEL, "ALTITUDE");
-    cardText(130, 126, 0, 1, UI_LABEL, "V-SPEED");
-    cardText(230, 126, 0, 1, UI_LABEL, "H-SPEED");
-    cardText(186, 174, 0, 1, UI_LABEL, "SIGNAL");
-    cardText(254, 174, 0, 1, UI_LABEL, "ME");
-    cardText(102, 146, 0, 2, UI_LABEL, "m");
-    cardText(196, 152, 0, 1, UI_LABEL, "m/s");
-    cardText(294, 152, 0, 1, UI_LABEL, "m/s");
-    drawStatusBar();
-
-    // Distance card.
-    double dist = -1, sdist = -1, brg = 0, elev = 0;
-    bool toPred = false;
-    if (track.have && me) {
-        geo_dist_brg(g.lat, g.lon, track.lat, track.lon, &dist, &brg);
-        sdist = dist;
-        // Sonde altitude is ellipsoidal, NMEA altitude is MSL: compare on the ellipsoid.
-        elev = geo_elevation_deg(dist, track.alt - (g.altM + g.geoidSepM));
-        double pl, pn;
-        int eta;
-        bool fromSh;
-        toPred = navPred && bestPred(&pl, &pn, &eta, &fromSh);
-        if (toPred) {
-            geo_dist_brg(g.lat, g.lon, pl, pn, &dist, &brg);
-        }
-    }
-    cardText(10, 28, 110, 1, toPred ? (predSrc == PSRC_SRV ? UI_WARN : UI_PRED) : UI_LABEL,
-             toPred ? (predSrc == PSRC_SRV ? "TO SERVER LANDING" : "TO LANDING POINT")
-                    : track.manual ? "TO TARGET" : "DISTANCE");
-    gfx.setTextPadding(0);
-    if (dist >= 0) {
-        const char *unit = "km";
-        if (dist < 1000.0) {
-            snprintf(b, sizeof(b), "%.0f", dist);
-            unit = "m";
-        } else if (dist < 100000.0) {
-            snprintf(b, sizeof(b), "%.2f", dist / 1000.0);
-        } else {
-            snprintf(b, sizeof(b), "%.0f", dist / 1000.0);
-        }
-        gfx.setTextColor(UI_TEXT, UI_PANEL);
-        int w = gfx.drawString(b, 10, 40, 6);
-        gfx.fillRect(10 + w, 40, 184 - w, 48, UI_PANEL);
-        gfx.setTextColor(UI_DIM, UI_PANEL);
-        gfx.drawString(unit, 14 + w, 60, 4);
-        snprintf(b, sizeof(b), "%03.0f %s", brg, geo_cardinal(brg));
-        cardText(10, 90, 100, 4, UI_TEXT, b);
-        if (toPred) b[0] = 0;
-        else snprintf(b, sizeof(b), "elev %+.0f", elev);
-#if PRED_SERVER
-        if (toPred && predSrc == PSRC_SRV && psRes.pred.conf >= 0) { // confidence and expected error
-            if (psRes.pred.m50Km >= 0) snprintf(b, sizeof(b), "%d%% %.1fkm", psRes.pred.conf, psRes.pred.m50Km);
-            else snprintf(b, sizeof(b), "%d%%", psRes.pred.conf);
-        }
-#endif
-        cardTextR(190, 96, 78, 2, UI_LABEL, b);
-        bool headingUp = ownHeadingOk();
-        drawArrow(true, headingUp ? brg - ownHeading : brg, headingUp, headingUp ? -ownHeading : 0);
-    } else {
-        gfx.setTextColor(UI_LINE, UI_PANEL);
-        int w = gfx.drawString("---", 10, 40, 6);
-        gfx.fillRect(10 + w, 40, 184 - w, 48, UI_PANEL);
-        gfx.fillRect(10, 90, 184, 26, UI_PANEL);
-        cardText(10, 96, 180, 2, UI_WARN,
-                 track.have ? "no own GPS fix" : haveLast ? "sonde has no GPS fix" : waitText());
-        drawArrow(false, 0, ownHeadingOk(), ownHeadingOk() ? -ownHeading : 0);
-    }
-
-    // Compass mode, always spelled out: the arrow means two different things.
-    if (dist >= 0) {
-        bool ahead = ownHeadingOk();
-        gfx.setTextDatum(TR_DATUM);
-        gfx.setTextPadding(0);
-        gfx.setTextColor(ahead ? UI_GOOD : UI_POS, UI_BG);
-        gfx.drawString(ahead ? "AHEAD" : "N UP", 318, 25, 1);
-        gfx.setTextDatum(TL_DATUM);
-    }
-
-    // Altitude and speeds.
-    bool live = track.have && !track.manual;
-    if (live) {
-        snprintf(b, sizeof(b), "%.0f", track.alt);
-        cardText(10, 138, 90, 4, UI_TEXT, b);
-        snprintf(b, sizeof(b), "%+.1f", track.vV);
-        cardText(130, 138, 64, 4, track.vV > 0.5f ? UI_GOOD : track.vV < -0.5f ? UI_WARN : UI_TEXT, b);
-        snprintf(b, sizeof(b), track.vH < 100.0f ? "%.1f" : "%.0f", track.vH);
-        cardText(230, 138, 62, 4, UI_TEXT, b);
-        snprintf(b, sizeof(b), "%s %03.0f", geo_cardinal(track.vDir), track.vDir);
-        cardTextR(310, 126, 36, 1, UI_LABEL, b);
-    } else {
-        cardText(10, 138, 90, 4, UI_LINE, "--");
-        cardText(130, 138, 64, 4, UI_LINE, "--");
-        cardText(230, 138, 62, 4, UI_LINE, "--");
-        cardTextR(310, 126, 36, 1, UI_LABEL, "");
-    }
-
-    // Sonde position card.
-    cardText(10, 174, 70, 1, track.fromNet ? UI_ACCENT : UI_LABEL,
-             track.manual ? "TARGET" : track.fromNet ? "SONDE (NET)" : haveLast ? last.model : "SONDE");
-    if (track.manual) snprintf(b, sizeof(b), "typed in");
-    else if (track.restored) snprintf(b, sizeof(b), "saved");
-    else if (track.have && track.fromNet) snprintf(b, sizeof(b), "net  age %lu s", (unsigned long)((millis() - track.ms) / 1000));
-    else if (track.have) snprintf(b, sizeof(b), "%u sat  age %lu s", track.sats, (unsigned long)((millis() - track.ms) / 1000));
-    else b[0] = 0;
-    cardTextR(170, 174, 90, 1, trackStale() && track.have ? UI_BAD : UI_LABEL, b); // 80..170: the label stays
-    if (track.have) {
-        snprintf(b, sizeof(b), "%.5f %.5f", track.lat, track.lon);
-        cardText(10, 184, 160, 2, UI_POS, b);
-    } else {
-        cardText(10, 184, 160, 2, UI_LINE, "no position");
-    }
-    sondeInfoLine(b, sizeof(b));
-    fitText(b, 1, 162); // stays in its card, before the SIGNAL one
-    cardText(10, 202, 160, 1, UI_LABEL, b);
-
-    // Signal card: the level, then five bars from the last frame level (drawn after it: its padding would cut
-    // the fifth bar).
-    if (haveLast) snprintf(b, sizeof(b), "%.0f", lastRssi);
-    else snprintf(b, sizeof(b), "--");
-    cardTextR(240, 186, 28, 2, UI_TEXT, b);
-    int lvl = haveLast ? (int)((lastRssi + 118.0f) / 14.0f) + 1 : 0;
-    if (lvl > 5) lvl = 5;
-    for (int i = 0; i < 5; i++) {
-        int h = 4 + 3 * i;
-        gfx.fillRect(186 + 6 * i, 200 - h, 4, h, i < lvl ? UI_GOOD : UI_LINE);
-    }
-    if (stats.sync) snprintf(b, sizeof(b), "ok %lu%%", (unsigned long)(100 * stats.eccOk / stats.sync));
-    else b[0] = 0;
-    cardText(186, 203, 54, 1, UI_LABEL, b);
-
-    // Own GPS card.
-    if (me) {
-        snprintf(b, sizeof(b), "%u sat", g.sats);
-        cardText(254, 186, 58, 2, UI_TEXT, b);
-        snprintf(b, sizeof(b), "%.0f km/h", g.speedKmh);
-        cardText(254, 203, 58, 1, UI_LABEL, b);
-    } else {
-        cardText(254, 186, 58, 2, UI_WARN, gpsSeen ? "no fix" : "no GPS");
-        if (gpsSeen) snprintf(b, sizeof(b), "%u sat", g.sats);
-        else b[0] = 0;
-        cardText(254, 203, 58, 1, UI_LABEL, b);
-    }
-
-    // Bottom line: message, landing prediction (alternating with the radio horizon), or key hints.
-    uint16_t col = UI_LABEL;
-    if (sdist >= 0 && !ownHeadingOk()) {
-        snprintf(b, sizeof(b), "N UP: screen top = north, or walk");
-        col = UI_POS;
-    } else {
-        snprintf(b, sizeof(b), "f freq  x scan  t target");
-    }
-    double pl, pn;
-    int eta;
-    bool fromSh;
-    if (bestPred(&pl, &pn, &eta, &fromSh)) {
-        double lostM = signalLostM(sdist);
-        if (lostM > 0 && (millis() / 4000) % 2) {
-            snprintf(b, sizeof(b), "signal lost below ~%.0f m", lostM);
-        } else {
-            snprintf(b, sizeof(b), "%s %.4f %.4f in %dm%02ds", predLabel(), pl, pn, eta / 60, eta % 60);
-        }
-        col = predSrc == PSRC_SRV ? UI_WARN : fromSh ? UI_ACCENT : UI_PRED;
-    }
-    bottomLine(b, col);
-}
-
-// The Info page as lines (row, colour, text): drawn on the screen, sent to the web page.
-static void diagLines(const std::function<void(int, uint16_t, const String &)> &line)
-{
-    char b[96];
-    snprintf(b, sizeof(b), "SondeTracker v%s  SX1262%s  SD%s", FW_NAME, radioOk ? "" : " ERR", sdOk ? "" : " no");
-    line(0, UI_ACCENT, b);
-    if (textEditing) {
-        snprintf(b, sizeof(b), "%s> %s_  (Enter ok)", EDIT_LABEL[editKind], textInput.c_str());
-        line(1, UI_MSG, b);
-    } else {
-        snprintf(b, sizeof(b), "F %.3f MHz  BW %.1fk  %s%s", cfg.freq, Sx1262::BW_KHZ[cfg.bwIdx], sonde_type_name(rxType),
-                 cfg.stype == ST_AUTO ? " (auto)" : "");
-        line(1, UI_TEXT, b);
-    }
-    snprintf(b, sizeof(b), "POL %s%s  RSSI idle %.1f  pkt %.1f dBm", cfg.invert ? "INV" : "NOR",
-             cfg.autoInvert ? "(auto)" : "", rssiIdle, lastRssi);
-    line(2, UI_TEXT, b);
-    float pct = stats.sync ? 100.0f * stats.gpsOk / stats.sync : 0;
-    snprintf(b, sizeof(b), "SYNC %lu  ECC %lu  GPS %lu (%.0f%%)", (unsigned long)stats.sync,
-             (unsigned long)stats.eccOk, (unsigned long)stats.gpsOk, pct);
-    line(3, UI_GOOD, b);
-    if (haveLast) {
-        char type[10] = "";
-        rs41_calib_type(&calib, type);
-        snprintf(b, sizeof(b), "ID %s %s  FN %u", last.id[0] ? last.id : "--------", type, last.frameNb);
-        line(4, UI_TEXT, b);
-        if (last.gpsValid) {
-            snprintf(b, sizeof(b), "%.5f %.5f  %.0f m", last.lat, last.lon, last.alt);
-            line(5, UI_MSG, b);
-            snprintf(b, sizeof(b), "vH %.1f m/s  dir %.0f  vV %.1f m/s  sats %u", last.vH, last.vDir, last.vV,
-                     last.numSV);
-            line(6, UI_TEXT, b);
-        } else {
-            snprintf(b, sizeof(b), "no GPS fix (sats %u)", last.numSV);
-            line(5, UI_LABEL, b);
-            line(6, UI_LABEL, "");
-        }
-        snprintf(b, sizeof(b), "ecc %d/%d era %d crcF %d crcG %d", last.ecc1, last.ecc2, last.nEra,
-                 last.frameCrcOk, last.gpsCrcOk);
-        line(7, UI_DIM, b);
-    } else {
-        for (int r = 4; r <= 7; r++) line(r, UI_LABEL, r == 4 ? "waiting for frames..." : "");
-    }
-    if (cap.fullFrames())
-        snprintf(b, sizeof(b), "full %lu/%lu cut %lu short %lu  %.0f dBm", (unsigned long)cap.nFull320,
-                 (unsigned long)cap.nFull518, (unsigned long)cap.nCut, (unsigned long)cap.nShort, capRes.rssiAvg);
-    else snprintf(b, sizeof(b), "255 B + erasures  pkt avg %.1f dBm", capRes.rssiAvg);
-    line(8, UI_WARN, b);
-    sondeStatusText(b, sizeof(b));
-    line(9, UI_ACCENT, b);
-    if (cfg.net) {
-        // Internet: what SondeHub answered, and how far its position is from the one heard by radio.
-        char d[24] = "";
-        if (shDiffM >= 0) snprintf(d, sizeof(d), "  radio-SH %.0f m", shDiffM);
-        snprintf(b, sizeof(b), "SH %d sondes  http %d  pred %s%s", netr->nSondes, netr->lastHttp,
-                 shPredOk() ? "yes" : "no", d);
-        line(10, UI_ACCENT, b);
-    } else {
-        line(10, UI_LABEL, "u pol  y type  f freq  p/a/j preset  x scan");
-    }
-    if (haveLast && last.o3Valid) {
-        snprintf(b, sizeof(b), "O3 %.2f mPa (est.)  I %.3fuA  Tp %.1fC  #%u", last.o3Mpa, last.o3IcellUa,
-                 last.o3TpumpC, last.o3Instr);
-        line(11, UI_GOOD, b);
-    } else if (haveLast && last.xdata) {
-        snprintf(b, sizeof(b), "XDATA %.40s", last.xdataStr);
-        line(11, UI_GOOD, b);
-    } else {
-        line(11, UI_LABEL, "q/w -+1kHz  d/e -+10kHz  r reset  l log  k KML");
-    }
-    snprintf(b, sizeof(b), "kb %s  touch %s  rawlog %s  gps %s %s %lu", kbOk ? "ok" : "--",
-             !input_touch_ok() ? "--" : cfg.touch ? "on" : "off", cfg.rawLog ? "on" : "off",
-             gpsSeen ? (myFixOk() ? "fix" : "nofix") : "--", gpsModel == GPS_MODEL_L76K ? "L76K" : gpsModel ? "ubx" : "?",
-             (unsigned long)gpsBaud);
-    line(12, UI_LABEL, b);
-}
-
-static void drawDiag()
-{
-    diagLines(uiLine);
-    bottomLine("Info: trackball, q/w = freq", UI_LABEL);
 }
 
 // ---- Presets ----
 
 // Tunes to mhz (kept within 400-406 MHz) and saves it; msg: also says so on the bottom line.
-static void setFreq(double mhz, bool msg = false)
+void setFreq(double mhz, bool msg)
 {
     cfg.freq = mhz < 400.0 ? 400.0 : mhz > 406.0 ? 406.0 : mhz;
     radioChanged();
@@ -2479,6 +1366,7 @@ static void savePresetChoice()
         prefs.clear();
     }
     prefs.end();
+    cfgBakDirtyMs = millis() | 1;
 }
 
 // At boot: the preset in use when the T-Deck was switched off. If its frequency was edited in the
@@ -2548,7 +1436,7 @@ static void savePresetText()
     if (curPreset >= 0 && plist[curPreset].khz != was.khz) curPreset = -1;
 }
 
-static void usePreset(int i)
+void usePreset(int i)
 {
     if (i < 0 || i >= nPlist) return;
     curPreset = i;
@@ -2559,7 +1447,7 @@ static void usePreset(int i)
 }
 
 // "auto" in the list: no preset, the receiver finds the type again.
-static void presetsAuto()
+void presetsAuto()
 {
     curPreset = -1;
     savePresetChoice();
@@ -2569,7 +1457,7 @@ static void presetsAuto()
     setMsg("no preset: sonde type auto");
 }
 
-static void addDefaultPresets()
+void addDefaultPresets()
 {
     if (!presetText) return;
     int n = presets_merge_defaults(presetText, PRESET_FILE_MAX);
@@ -2579,7 +1467,7 @@ static void addDefaultPresets()
 }
 
 // Key p: the next preset of the same group (country).
-static void nextPreset()
+void nextPreset()
 {
     if (nPlist == 0) return setMsg("no presets: key a adds this freq");
     usePreset(presets_next_in_group(plist, nPlist, curPreset));
@@ -2597,7 +1485,7 @@ static void savePresetAsk()
 }
 
 // Enter in the name entry.
-static void savePresetNamed(const String &typed)
+void savePresetNamed(const String &typed)
 {
     String in = typed;
     for (unsigned i = 0; i < in.length(); i++)
@@ -2628,7 +1516,7 @@ static void savePresetNow()
 }
 
 // $ in the preset list (Alt+D never reaches the firmware: the keyboard sends it as a plain d).
-static void deletePresetAsk(int i)
+void deletePresetAsk(int i)
 {
     if (i < 0 || i >= nPlist) return;
     askPresetIndex = i;
@@ -2638,8 +1526,6 @@ static void deletePresetAsk(int i)
              (unsigned long)(plist[i].khz % 1000), plist[i].group);
     askOpen(ASK_DELETE_PRESET, l1, l2);
 }
-
-static void presetFilter();
 
 static void deletePresetNow()
 {
@@ -2658,15 +1544,14 @@ static void deletePresetNow()
 // list opens over the settings page; choosing one replaces the Wi-Fi name and password (kept in NVS). ----
 static char *wifiText = nullptr; // file contents (PSRAM)
 static bool wifiTextFull = false; // the file is larger than the buffer: read only, never written back
-static SavedNet *wifiSaved; // WIFI_SAVED_MAX networks in PSRAM (psramArrays)
-static int nWifiSaved = 0;
-static bool savedOpen = false;
-static int savedFocus = 0; // row 0 "save this network", then the saved networks
+SavedNet *wifiSaved; // WIFI_SAVED_MAX networks in PSRAM (psramArrays)
+int nWifiSaved = 0;
+bool savedOpen = false;
+int savedFocus = 0; // row 0 "save this network", then the saved networks
 static int askWifiIndex = -1; // network to delete
-#define SAVED_ROWS 9
 
 // Reads /wifi.txt; creates it with the instructions when missing.
-static void wifiSavedLoad()
+void wifiSavedLoad()
 {
     if (!wifiText) wifiText = (char *)ps_malloc(WIFI_FILE_MAX);
     if (!wifiText) return;
@@ -2705,7 +1590,7 @@ static bool wifiSavedWrite()
     return ok;
 }
 
-static void savedOpenList()
+void savedOpenList()
 {
     wifiSavedLoad();
     if (!wifiText) return setMsg("no memory for the network list");
@@ -2718,9 +1603,9 @@ static void savedOpenList()
 static void savedSaveAsk()
 {
     if (needSsid()) return;
-    if (!sdOk) return setMsg("no SD card: networks are saved in wifi.txt");
+    if (!sdOk) return setMsg("no SD card: wifi.txt needs one");
     if (wifiTextFull) return setMsg("wifi.txt too big, edit it on a PC");
-    if (!wifilist_ok(cfg.ssid, cfg.pass)) return setMsg("this name or password cannot be saved");
+    if (!wifilist_ok(cfg.ssid, cfg.pass)) return setMsg("name or password not savable");
     char l1[48], l2[48];
     bool there = wifilist_find(wifiSaved, nWifiSaved, cfg.ssid) >= 0;
     snprintf(l1, sizeof(l1), there ? "Update \"%.22s\"?" : "Save network \"%.22s\"?", cfg.ssid);
@@ -2744,14 +1629,14 @@ static char wifiPrevSsid[33] = "", wifiPrevPass[64] = ""; // the network before 
 static uint32_t wifiTrialTries, wifiTrialFails; // the Wi-Fi task's counters already in the log
 
 // Before the new network is applied: what to go back to.
-static void wifiTrialKeepPrev()
+void wifiTrialKeepPrev()
 {
     snprintf(wifiPrevSsid, sizeof(wifiPrevSsid), "%s", cfg.ssid);
     snprintf(wifiPrevPass, sizeof(wifiPrevPass), "%s", cfg.pass);
 }
 
 // cfg has the new network (settingDone done): the "Connecting to" window, nothing else until it ends.
-static void wifiTrialStart()
+void wifiTrialStart()
 {
     if (!cfg.ssid[0]) return;
     wifiTrialMs = millis() | 1;
@@ -2833,7 +1718,7 @@ static void wifiTrialPoll()
 }
 
 // The window over the page while a network is tried.
-static void drawWifiTrial()
+void drawWifiTrial()
 {
     const int h = 104;
     gfx.fillRoundRect(ASK_X - 2, ASK_Y - 2, ASK_W + 4, h + 4, 7, UI_LINE);
@@ -2857,7 +1742,7 @@ static void drawWifiTrial()
 }
 
 // Enter on a saved network: it becomes the Wi-Fi in use.
-static void savedPick(int row)
+void savedPick(int row)
 {
     if (row == 0) return savedSaveAsk();
     int i = row - 1;
@@ -2870,11 +1755,11 @@ static void savedPick(int row)
 }
 
 // $ on a saved network.
-static void savedDeleteAsk(int row)
+void savedDeleteAsk(int row)
 {
     int i = row - 1;
     if (i < 0 || i >= nWifiSaved) return;
-    if (!sdOk || wifiTextFull) return setMsg("wifi.txt cannot be written, edit it on a PC");
+    if (!sdOk || wifiTextFull) return setMsg("wifi.txt read-only: edit it on a PC");
     askWifiIndex = i;
     char l1[48];
     snprintf(l1, sizeof(l1), "Delete \"%.24s\"?", wifiSaved[i].ssid);
@@ -2889,17 +1774,11 @@ static void savedDeleteNow()
     setMsg("network deleted from the list");
 }
 
-static void uploadOn();
-static void aprsOn();
-static void aprsFiOn();
-static void aprsFiLoad();
 static void scanKeep(bool yes);
 static void goPage(uint8_t s);
 
-static void mapDlBegin();
-
 // A saved network picked from the scan: asked first (connect / leave / change its password).
-static char wifiAskSsid[33] = "";
+char wifiAskSsid[33] = "";
 
 static void savedConnectNow(bool modify)
 {
@@ -2926,12 +1805,14 @@ static void askAltAnswer()
     if (k == ASK_SAVED_WIFI) savedConnectNow(true);
 }
 
-static void askAnswer(bool yes)
+void askAnswer(bool yes)
 {
     uint8_t k = askKind;
     askKind = ASK_NONE;
     askAltKey = 0;
     if (k == ASK_SCAN_FOUND) return scanKeep(yes);
+    if (k == ASK_NEW_VERSION) return yes ? versionAnswer(true) : versionAskNo();
+    if (k == ASK_NEW_VERSION_NO) return yes ? versionAnswer(false) : versionAsk();
     if (!yes)
         return setMsg(k == ASK_SAVE_PRESET    ? "preset not saved"
                       : k == ASK_SAVE_WIFI    ? "not saved (+ save this network)"
@@ -2943,6 +1824,9 @@ static void askAnswer(bool yes)
                       : k == ASK_MAPDL        ? "world map not downloaded"
                       : k == ASK_MAPDL_STOP   ? "map download goes on"
                       : k == ASK_SAVED_WIFI   ? "Wi-Fi unchanged"
+                      : k == ASK_FACTORY1 || k == ASK_FACTORY2 ? "nothing deleted"
+                      : k == ASK_BACKUP       ? "backup unchanged"
+                      : k == ASK_RESTORE      ? "settings unchanged"
                                               : "nothing changed");
     if (k == ASK_SAVE_PRESET) savePresetNow();
     else if (k == ASK_DELETE_PRESET) deletePresetNow();
@@ -2953,7 +1837,7 @@ static void askAnswer(bool yes)
     else if (k == ASK_UPLOAD_PS) {
         if (!cfg.ssid[0] || !cfg.psUrl[0] || !cfg.psTok[0]) return setMsg("Wi-Fi, server URL and token first");
         cfg.psOn = true;
-        settingDone("prediction server ON: real flights only!");
+        settingDone("pred. server ON: real flights only!");
     }
 #endif
     else if (k == ASK_SAVE_WIFI) savedSaveNow();
@@ -2965,13 +1849,17 @@ static void askAnswer(bool yes)
     else if (k == ASK_MAPDL) mapDlBegin();
     else if (k == ASK_MAPDL_STOP) mapdl_cancel();
     else if (k == ASK_SAVED_WIFI) savedConnectNow(false);
+    else if (k == ASK_FACTORY1) askOpen(ASK_FACTORY2, "Are you really sure?", "This cannot be undone");
+    else if (k == ASK_FACTORY2) factoryResetNow();
+    else if (k == ASK_BACKUP) backupNow();
+    else if (k == ASK_RESTORE) restoreNow();
 }
 
-static void cycleSondeType()
+void cycleSondeType()
 {
     cfg.stype = (cfg.stype + 1) % ST_COUNT;
     radioChanged();
-    if (cfg.stype == ST_AUTO) setMsg("sonde type: auto (decoders take turns)");
+    if (cfg.stype == ST_AUTO) setMsg("sonde type: auto (takes turns)");
     else setMsgf("sonde type: %s only", sonde_type_name(cfg.stype));
 }
 
@@ -2996,7 +1884,7 @@ static int scanLevel(int v) // bar height, -125..-50 dBm
 
 // Spectrum: the highest level seen (dim) under the current sweep, the noise threshold, candidates in red,
 // channels left alone in grey.
-static void drawScan()
+void drawScan()
 {
     char b[64];
     uint32_t s = (millis() - scanStartMs) / 1000;
@@ -3043,7 +1931,7 @@ static void drawScan()
     else huntText(2, 220, 320, 2, UI_ACCENT, b);
 }
 
-static void scanFinish(bool found)
+void scanFinish(bool found)
 {
     scanning = false;
     if (found) {
@@ -3070,7 +1958,7 @@ static void scanTry(int i)
     scanStep = 0;
     scanPhase = SCAN_TRY;
     cfg.freq = scanCandKhz[i] / 1000.0;
-    rxType = cfg.stype != ST_AUTO ? cfg.stype : scanCandType[i] != ST_AUTO ? scanCandType[i] : ST_RS41;
+    rxType = cfg.stype != ST_AUTO ? cfg.stype : scanCandType[i] != ST_AUTO ? scanCandType[i] : (uint8_t)ST_RS41;
     if (!cfg.autoInvert) cfg.invert = scanPrevInvert; // the previous candidate left it switched
     applyRadio(); // also keeps the automatic switch out of the way for a full dwell
     resetStats();
@@ -3093,7 +1981,7 @@ static int8_t scanMeasure(double mhz)
 }
 
 // The scan runs from the main loop (scanService) until a sonde is kept or x / Back stops it.
-static void scanStart()
+void scanStart()
 {
     if (!radioOk) return setMsg("scan: radio error");
     scanPrevFreq = cfg.freq;
@@ -3232,1299 +2120,6 @@ static void scanKeep(bool yes)
     setMsg("scan goes on");
 }
 
-// ---- Approach screen: live signal strength for the last metres ----
-
-#define AP_BAR_X 10
-#define AP_BAR_Y 148
-#define AP_BAR_W 300
-#define AP_BAR_H 18
-
-static int apBarPos(float dbm)
-{
-    int w = (int)((dbm + 120.0f) * AP_BAR_W / 100.0f); // -120..-20 dBm
-    return w < 0 ? 0 : w > AP_BAR_W ? AP_BAR_W : w;
-}
-
-static void drawApproach()
-{
-    char b[96];
-    uint32_t now = millis();
-    if (rssiIdle > apPeak || now - apPeakMs > 4000) {
-        apPeak = rssiIdle;
-        apPeakMs = now;
-    }
-    cardFrame(4, 24, 312, 104);
-    cardFrame(4, 132, 312, 40);
-    cardFrame(4, 176, 312, 36);
-    cardText(10, 28, 0, 1, UI_LABEL, "SIGNAL NOW");
-    cardText(206, 34, 0, 1, UI_LABEL, "PEAK (4 s)");
-    cardText(206, 80, 0, 1, UI_LABEL, "LAST FRAME");
-    cardText(10, 136, 0, 1, UI_LABEL, "STRENGTH");
-    cardText(10, 180, 0, 1, UI_LABEL, "GPS DISTANCE");
-    gfx.drawRect(AP_BAR_X - 1, AP_BAR_Y - 1, AP_BAR_W + 2, AP_BAR_H + 2, UI_LINE);
-    drawStatusBar();
-
-    snprintf(b, sizeof(b), "%.0f", rssiIdle);
-    gfx.setTextColor(UI_TEXT, UI_PANEL);
-    gfx.setTextPadding(0);
-    int w = gfx.drawString(b, 12, 50, 6);
-    gfx.fillRect(12 + w, 50, 184 - w, 48, UI_PANEL);
-    gfx.setTextColor(UI_DIM, UI_PANEL);
-    gfx.drawString("dBm", 16 + w, 70, 4);
-    snprintf(b, sizeof(b), "%.0f", apPeak);
-    cardText(206, 46, 100, 4, UI_POS, b);
-    if (haveLast) snprintf(b, sizeof(b), "%.0f", lastRssi);
-    else snprintf(b, sizeof(b), "--");
-    cardText(206, 92, 100, 4, UI_TEXT, b);
-
-    int wv = apBarPos(rssiIdle), wp = apBarPos(apPeak);
-    if (wp > AP_BAR_W - 2) wp = AP_BAR_W - 2;
-    gfx.fillRect(AP_BAR_X, AP_BAR_Y, wv, AP_BAR_H, UI_GOOD);
-    gfx.fillRect(AP_BAR_X + wv, AP_BAR_Y, AP_BAR_W - wv, AP_BAR_H, UI_BG);
-    gfx.fillRect(AP_BAR_X + wp, AP_BAR_Y, 2, AP_BAR_H, UI_BAD);
-
-    if (track.have && myFixOk()) {
-        const GpsFix &g = nmea.fix;
-        double dist, brg;
-        geo_dist_brg(g.lat, g.lon, track.lat, track.lon, &dist, &brg);
-        char ag[24];
-        ageText(ag, sizeof(ag));
-        snprintf(b, sizeof(b), "%.0f m   %03.0f %s   %s", dist, brg, geo_cardinal(brg), ag);
-        cardText(10, 191, 300, 2, UI_POS, b);
-    } else {
-        cardText(10, 191, 300, 2, UI_LINE, "not available");
-    }
-    bottomLine("strongest signal = sonde   s sound", UI_LABEL);
-    if (cfg.vol) audio_meter(rssiIdle);
-}
-
-// ---- Settings screen ----
-
-static void drawUiBody();
-
-// Settings are four tabs of rows: in a tab of up to ten rows digits 1-9 and 0 reach them directly (a longer
-// tab has no digits, half the rows would lack one); the trackball and the touch screen reach every row.
-// Items keep their numbers (0-50) across the tabs.
-// Rows 44-46 exist only in the build with the prediction server; 47-49 are in both.
-#define SET_ROWS 52
-#if PRED_SERVER
-#define SET_TAB_MAX 29
-#else
-#define SET_TAB_MAX 26
-#endif
-#define SET_TABS 4
-#define SET_VISIBLE 9
-#define SET_Y0 46
-#define SET_ROW_H 16
-static const char *const SET_TAB_NAME[SET_TABS] = {"Radio", "Network", "Display", "System"};
-static const uint8_t SET_TAB_N[SET_TABS] = {5, 26 + 3 * PRED_SERVER, 8, 10};
-static const uint8_t SET_TAB_ITEMS[SET_TABS][SET_TAB_MAX] = {
-    {18, 19, 43, 17, 1},       // sonde type, preset, bandwidth, full frames, raw log
-    {51, 25, 32, 2, 3, 11, 47, 40, 48, 49, 9, 4, 28, 5, 41, 27, 35, 36,
-#if PRED_SERVER
-     44, 45, 46, // prediction server, its URL and token
-#endif
-     6, 7, 26, 31, 29, 30, 37, 38}, // Wi-Fi, internet, launches, radii, apps, callsign, passcode, uploads, station
-    {13, 16, 23, 15, 14, 10, 33, 34}, // brightness, timeout, dimming, theme, keyboard light, touch, auto lock, trackball
-    {21, 22, 0, 12, 24, 42, 8, 39, 50, 20}}; // volume, frame volume, frame sound, time zone, DST, web, debug, password, GPS reset, about
-
-// Row of an item in the current tab, -1 when it is in another tab.
-static int setRowOf(int item)
-{
-    for (int r = 0; r < SET_TAB_N[setTab]; r++)
-        if (SET_TAB_ITEMS[setTab][r] == item) return r;
-    return -1;
-}
-
-static void setTabGo(int t)
-{
-    setTab = (t + SET_TABS) % SET_TABS;
-    setFocus = setTop = 0;
-}
-
-// Draws a QR code of text with its 4-module white border at (x, y), as large as fits in maxSide pixels.
-// Returns the side drawn, 0 when the text is too long.
-static int drawQrCode(const char *text, int x, int y, int maxSide)
-{
-    static uint8_t data[400]; // enough for version 8
-    // The library does not report text that does not fit (it silently made a broken version 3 code):
-    // pick the version from the byte-mode capacity at error correction level L.
-    static const uint8_t CAP_L[9] = {0, 17, 32, 53, 78, 106, 134, 154, 192};
-    size_t len = strlen(text);
-    int v;
-    for (v = 1; v <= 8 && CAP_L[v] < len; v++) {
-    }
-    if (v > 8) return 0;
-    QRCode qr;
-    qrcode_initText(&qr, data, v, ECC_LOW, text);
-    int scale = maxSide / (qr.size + 8);
-    if (scale < 1) return 0;
-    int side = (qr.size + 8) * scale;
-    gfx.fillRect(x, y, side, side, TFT_WHITE);
-    int x0 = x + 4 * scale, y0 = y + 4 * scale;
-    for (int r = 0; r < qr.size; r++)
-        for (int c = 0; c < qr.size; c++)
-            if (qrcode_getModule(&qr, c, r)) gfx.fillRect(x0 + c * scale, y0 + r * scale, scale, scale, TFT_BLACK);
-    return side;
-}
-
-// ---- About (last settings row): a full page over the settings ----
-#define ABOUT_NAME "T-Deck SondeTracker"
-#define ABOUT_AUTHOR "IT9KVB"
-#define ABOUT_REPO "github.com/N1k0droid/t-deck-sonde-tracker"
-#define ABOUT_REPO_URL "https://github.com/N1k0droid/t-deck-sonde-tracker"
-static bool aboutOpen = false;
-static bool wifiStatOpen = false; // Wi-Fi status window over the settings
-static bool shInfoOpen = false; // SondeHub not approved yet: how to help, QR to the document
-static bool presetOpen = false; // preset list over the settings page
-static bool tzOpen = false;     // time zone list over the settings page
-static int tzFocus = 0;         // row of the time zone list (index in TZ_ZONES)
-#define TZ_ROWS 9
-static bool presetFromKey = false; // opened with key j from another page: closing goes back there
-static int presetFocus = 0;        // row of the visible list
-static char presetQuery[17] = "";  // search text
-static int16_t presetRows[PRESET_MAX + 2]; // visible rows: -1 auto, preset index, -2 add the European sites
-static int nPresetRows = 0;
-#define PRESET_ROWS 9
-static void openPresetList(bool fromKey);
-
-static void presetFilter()
-{
-    nPresetRows = 0;
-    presetRows[nPresetRows++] = -1;
-    for (int i = 0; i < nPlist; i++)
-        if (presets_match(plist[i], presetQuery)) presetRows[nPresetRows++] = (int16_t)i;
-    if (!presetQuery[0]) presetRows[nPresetRows++] = -2;
-    if (presetFocus >= nPresetRows) presetFocus = nPresetRows - 1;
-}
-
-// Networks around, over the settings page: asked with "Scan networks", the list fills when the scan ends.
-static bool wifiOpen = false;
-static int wifiFocus = 0;
-static int wifiN = -1; // -1 scanning, -2 failed
-static WifiNet wifiNets[WIFI_SCAN_MAX];
-
-#define WIFI_ROWS 9
-#define WIFI_RESCAN_MS 10000 // list open: a new scan this long after the last one ended
-
-static bool wifiScanning = false;
-static uint32_t wifiScanEndMs = 0;
-
-static void wifiScan()
-{
-    wifiOpen = true;
-    wifiFocus = 0;
-    wifiN = -1;
-    wifiScanning = true;
-    uploader_scan_start();
-}
-
-// The list shown takes the scan's result when it ends; during a new scan the previous list stays, and the focus
-// stays on the same network (the order follows the signal). True when the list changed.
-static bool wifiScanTake()
-{
-    static WifiNet got[WIFI_SCAN_MAX];
-    int n = uploader_scan_result(got, WIFI_SCAN_MAX);
-    if (n == -1 || !wifiScanning) return false;
-    wifiScanning = false;
-    wifiScanEndMs = millis();
-    char focused[33] = "";
-    if (wifiFocus >= 0 && wifiFocus < wifiN) snprintf(focused, sizeof(focused), "%s", wifiNets[wifiFocus].ssid);
-    if (n < 0 && wifiN > 0) return false; // a refresh failed: the networks found stay
-    if (n > 0) memcpy(wifiNets, got, sizeof(WifiNet) * n);
-    wifiN = n;
-    for (int i = 0; focused[0] && i < n; i++)
-        if (!strcmp(wifiNets[i].ssid, focused)) wifiFocus = i;
-    return true;
-}
-
-// Main loop: the list open and nothing asked over it -> scanned again every few seconds.
-static void wifiScanPoll()
-{
-    if (!wifiOpen || askKind || textEditing || wifiTrialMs) return;
-    if (wifiScanTake()) return drawUi();
-    if (!wifiScanning && millis() - wifiScanEndMs > WIFI_RESCAN_MS) {
-        wifiScanning = true;
-        uploader_scan_start();
-    }
-}
-
-// The chosen network replaces the typed name; a protected one asks its password at once (Enter alone keeps it).
-// A network from the scan becomes the Wi-Fi name; on the T-Deck the password field opens next (the web page
-// asks it in its own field).
-static bool wifiPick(int i, bool askPass = true, const char *pass = nullptr)
-{
-    wifiScanTake(); // the scan may have ended since the last redraw
-    if (i < 0 || i >= wifiN) return false;
-    wifiOpen = false;
-    const WifiNet &w = wifiNets[i];
-    if (askPass && w.secure && wifilist_find(wifiSaved, nWifiSaved, w.ssid) >= 0) {
-        // Already saved: no password to type, unless the user wants to change it.
-        snprintf(wifiAskSsid, sizeof(wifiAskSsid), "%s", w.ssid);
-        char l1[48];
-        snprintf(l1, sizeof(l1), "Saved network \"%.18s\"", w.ssid);
-        askOpenKey(ASK_SAVED_WIFI, l1, "Connect with its saved password?\nPress \"m\" to type a new password", 'm', true);
-        return true;
-    }
-    if (askPass && w.secure) { // not saved: nothing changes until its password is typed
-        snprintf(wifiPickSsid, sizeof(wifiPickSsid), "%s", w.ssid);
-        startEdit(3);
-        wifiPassOpen = true;
-        return true;
-    }
-    if (askPass) wifiTrialKeepPrev(); // an open network: tried at once
-    bool same = !strcmp(cfg.ssid, w.ssid);
-    snprintf(cfg.ssid, sizeof(cfg.ssid), "%s", w.ssid);
-    if (!w.secure) {
-        cfg.pass[0] = 0;
-    } else if (pass) { // the web page sends name and password together
-        snprintf(cfg.pass, sizeof(cfg.pass), "%s", pass);
-    } else if (!same) { // another network: its saved password, never the one of the previous network
-        int k = wifilist_find(wifiSaved, nWifiSaved, w.ssid);
-        snprintf(cfg.pass, sizeof(cfg.pass), "%s", k >= 0 ? wifiSaved[k].pass : "");
-    }
-    settingDone();
-    if (!w.secure) {
-        setMsgf("Wi-Fi: %.24s (open)", w.ssid);
-        if (askPass) wifiTrialStart();
-    }
-    else setMsgf(pass ? "Wi-Fi: %.24s" : "Wi-Fi: %.24s, now the password", w.ssid);
-    return true;
-}
-
-static void tzPick(int i)
-{
-    if (i < 0 || i >= TZ_ZONE_COUNT) return; // a tap below the list keeps it open
-    tzOpen = false;
-    cfg.tzMin = TZ_ZONES[i].min;
-    saveSettings();
-    char z[12];
-    tz_offset_name(cfg.tzMin, z, sizeof(z));
-    setMsgf("time zone: %s", z);
-}
-
-static void drawShInfo()
-{
-    gfx.fillRect(0, 21, 320, 199, UI_BG);
-    gfx.setTextPadding(0);
-    gfx.setTextColor(UI_ACCENT, UI_BG);
-    gfx.drawString("SondeHub", 14, 28, 4);
-    static const char *const L[] = {"SondeHub has yet to", "authorize this app.", "", "Help by sending your",
-                                    "data: the frames are", "kept in sondehub/ on", "the SD card.", "",
-                                    "How to send them:", "scan the QR code."};
-    for (int i = 0; i < 10; i++) {
-        gfx.setTextColor(i < 2 ? UI_TEXT : i >= 8 ? UI_POS : UI_LABEL, UI_BG);
-        gfx.drawString(L[i], 14, 58 + 15 * i, 2);
-    }
-    drawQrCode(SH_DOC_URL, 186, 46, 126);
-}
-
-static void drawAbout()
-{
-    gfx.fillRect(0, 21, 320, 199, UI_BG);
-    // Header: name and version, centred.
-    gfx.setTextPadding(0);
-    gfx.setTextDatum(TC_DATUM);
-    gfx.setTextColor(UI_ACCENT, UI_BG);
-    gfx.drawString(ABOUT_NAME, 160, 26, 4);
-    gfx.setTextColor(UI_LABEL, UI_BG);
-    gfx.drawString("Radiosonde tracker  -  v" FW_NAME, 160, 52, 2);
-    gfx.setTextDatum(TL_DATUM);
-    gfx.drawFastHLine(16, 72, 288, UI_LINE);
-    // Body: author on the left, QR of the project on the right.
-    int q = drawQrCode(ABOUT_REPO_URL, 204, 78, 111); // 111 px, ends above the footer line
-    gfx.setTextColor(UI_LABEL, UI_BG);
-    gfx.drawString("Developed by", 18, 82, 2);
-    gfx.setTextColor(UI_TEXT, UI_BG);
-    gfx.drawString(ABOUT_AUTHOR, 18, 100, 4);
-    gfx.setTextColor(UI_DIM, UI_BG);
-    gfx.drawString("for the radio", 18, 132, 2);
-    gfx.drawString("amateur community", 18, 149, 2);
-    if (q) {
-        gfx.setTextColor(UI_LABEL, UI_BG);
-        gfx.drawString("project page: scan the QR", 18, 174, 1);
-    }
-    // Footer: project address and map credits.
-    gfx.drawFastHLine(16, 194, 288, UI_LINE);
-    gfx.setTextDatum(TC_DATUM);
-    gfx.setTextColor(UI_POS, UI_BG);
-    gfx.drawString(ABOUT_REPO, 160, 198, 1);
-    gfx.setTextColor(UI_LABEL, UI_BG);
-    gfx.drawString("Map data (c) OpenStreetMap contributors", 160, 209, 1);
-    gfx.setTextDatum(TL_DATUM);
-}
-
-static const char *const SET_NAME[SET_ROWS] = {"Frame sound",    "Raw frame log",         "Wi-Fi name",
-                                               "Wi-Fi password", "Callsign",              "SondeHub upload",
-                                               "Only sondes in flight", "Send my position", "Debug server",
-                                               "Hunting apps",   "Touch screen",          "Internet via Wi-Fi",
-                                               "Time zone",      "Screen brightness",     "Keyboard light",
-                                               "Theme",          "Screen timeout",        "Full frames",
-                                               "Sonde type",     "Frequency preset",      "About",
-                                               "Volume",         "Frame volume",          "Screen dimming",
-                                               "Daylight saving", "Scan networks",       "Station",
-                                               "radiosondy.info upload", "APRS passcode", "Mobile update",
-                                               "Fixed update",    "Mobile icon",           "Saved networks",
-                                               "Auto lock",       "Trackball speed",       "aprs.fi upload",
-                                               "aprs.fi comment", "GPS fix wait",          "Min distance",
-                                               "Web password",    "Launch predictions",    "SondeHub JSON log",
-                                               "Web interface",   "Receiver bandwidth"
-#if PRED_SERVER
-                                               , "Prediction server", "Server URL", "Server token"
-#else
-                                               , "", "", ""
-#endif
-                                               , "Wi-Fi power save", "Near radius", "Landed radius", "GPS reset",
-                                               "Wi-Fi status"
-};
-
-// Wi-Fi signal in words and colour: the settings row and the Wi-Fi status window.
-static const char *wifiSignalWord(int rssi)
-{
-    return rssi >= -60 ? "good" : rssi >= -70 ? "fair" : rssi >= -80 ? "weak" : "very weak";
-}
-static uint16_t wifiSignalColor(int rssi)
-{
-    return rssi >= -60 ? UI_GOOD : rssi >= -70 ? UI_ACCENT : rssi >= -80 ? UI_WARN : UI_BAD;
-}
-
-// Wi-Fi status window: network, signal, the whole IP set-up and this T-Deck's MAC address, kept up to date.
-static void drawWifiStat()
-{
-    UploaderStatus st;
-    uploader_status(&st);
-    popFrame();
-    gfx.setTextPadding(0);
-    gfx.setTextColor(UI_ACCENT, UI_PANEL);
-    gfx.drawString("Wi-Fi status", 14, 25, 2);
-    char b[48];
-    int y = 44;
-    auto row = [&](const char *label, uint16_t col, const char *v) {
-        char t[48];
-        snprintf(t, sizeof(t), "%s", v && v[0] ? v : "-");
-        fitText(t, 2, 212); // a long network name or two DNS servers stay in the window
-        cardText(14, y, 80, 2, UI_LABEL, label);
-        cardText(96, y, 214, 2, col, t);
-        y += 17;
-    };
-    row("Network", UI_TEXT, cfg.ssid[0] ? cfg.ssid : "not set");
-    bool up = st.wifiConnected;
-    row("State", !st.wifiOn ? UI_DIM : up ? UI_GOOD : UI_WARN,
-        !cfg.ssid[0] ? "no network" : !st.wifiOn ? "off (no feature needs it)" : up ? "connected" : "connecting");
-    if (up) snprintf(b, sizeof(b), "%d dBm  %s", st.rssiNow, wifiSignalWord(st.rssiNow));
-    row("Signal", up ? wifiSignalColor(st.rssiNow) : UI_DIM, up ? b : "");
-    row("IP", UI_TEXT, up ? st.ip : "");
-    row("Mask", UI_TEXT, up ? st.mask : "");
-    row("Gateway", UI_TEXT, up ? st.gateway : "");
-    if (up && strcmp(st.dns2, "0.0.0.0") && st.dns2[0]) snprintf(b, sizeof(b), "%s  %s", st.dns1, st.dns2);
-    else snprintf(b, sizeof(b), "%s", up ? st.dns1 : "");
-    row("DNS", UI_TEXT, b);
-    if (up) snprintf(b, sizeof(b), "%s  ch %d", st.bssid, st.channel);
-    row("Router", UI_DIM, up ? b : "");
-    row("MAC", UI_TEXT, st.mac);
-}
-
-// Value of every settings row, through val(item, colour, text): drawn by drawSettings, sent by /api/settings.
-static void settingsValues(const std::function<void(int, uint16_t, const char *)> &val)
-{
-    static const char *const APPS[3] = {"off", "Bluetooth", "BT + Wi-Fi"};
-    char b[96];
-    UploaderStatus st;
-    uploader_status(&st);
-    val(0, cfg.fvol ? UI_DIM : UI_LABEL, cfg.sound ? "pitch beep" : "soft tick");
-    snprintf(b, sizeof(b), cfg.vol ? "%u" : "%u  mute", cfg.vol);
-    val(21, cfg.vol ? UI_DIM : UI_LABEL, b);
-    snprintf(b, sizeof(b), cfg.fvol ? "%u" : "%u  mute", cfg.fvol);
-    val(22, cfg.fvol ? UI_DIM : UI_LABEL, b);
-    {
-        static const char *const DIML[4] = {"screen off", "light", "medium", "strong"};
-        val(23, cfg.dimLvl ? UI_ACCENT : UI_DIM, DIML[cfg.dimLvl]);
-    }
-    val(1, cfg.rawLog ? UI_ACCENT : UI_DIM, cfg.rawLog ? "on" : "off");
-    snprintf(b, sizeof(b), "%.18s", cfg.ssid[0] ? cfg.ssid : "not set");
-    val(2, cfg.ssid[0] ? UI_DIM : UI_LABEL, b);
-    val(3, cfg.pass[0] ? UI_DIM : UI_LABEL, cfg.pass[0] ? "change" : "set");
-    // Only the state, in the colours of every row (on: accent, the rest dim); the details in its window.
-    val(51, st.wifiConnected ? UI_ACCENT : UI_DIM,
-        !cfg.ssid[0] ? "no network" : !st.wifiOn ? "off" : st.wifiConnected ? "connected" : "connecting");
-    val(25, UI_ACCENT, "search");
-    if (nWifiSaved) snprintf(b, sizeof(b), "%d saved", nWifiSaved);
-    val(32, nWifiSaved ? UI_DIM : UI_LABEL, nWifiSaved ? b : "none");
-    val(4, cfg.call[0] ? UI_DIM : UI_LABEL, cfg.call[0] ? cfg.call : "not set");
-    if (!SH_TELEMETRY_APPROVED) val(5, UI_LINE, "awaiting approval");
-    else val(5, cfg.shUpload ? UI_ACCENT : UI_DIM, cfg.shUpload ? "on" : "off"); // as every row: on accent, off dim
-    val(41, cfg.shLog ? UI_ACCENT : UI_DIM, cfg.shLog ? "on" : "off");
-    val(6, cfg.shFlightOnly ? UI_ACCENT : UI_DIM, cfg.shFlightOnly ? "on" : "off");
-    if (cfg.sharePos == POS_SH && !SH_TELEMETRY_APPROVED) val(7, UI_LINE, "SondeHub (n/a)");
-    else val(7, cfg.sharePos ? UI_ACCENT : UI_DIM, POS_NAME[cfg.sharePos]);
-    val(26, UI_DIM, cfg.shMobile ? "mobile" : "fixed");
-    val(27, cfg.aprsUp ? UI_ACCENT : UI_DIM, cfg.aprsUp ? "on" : "off");
-    val(28, cfg.aprsPass >= 0 ? UI_DIM : UI_LABEL, cfg.aprsPass >= 0 ? "change" : "set");
-    snprintf(b, sizeof(b), STA_MOB_S[cfg.staMob] < 60 ? "%u s" : "%u min",
-             STA_MOB_S[cfg.staMob] < 60 ? STA_MOB_S[cfg.staMob] : STA_MOB_S[cfg.staMob] / 60);
-    val(29, cfg.shMobile ? UI_DIM : UI_LABEL, b);
-    snprintf(b, sizeof(b), "%u min", STA_FIX_MIN[cfg.staFix]);
-    val(30, cfg.shMobile ? UI_LABEL : UI_DIM, b);
-    val(31, cfg.shMobile ? UI_DIM : UI_LABEL, APRS_MOBILE_NAME[cfg.mobIcon]);
-    val(35, cfg.aprsFi ? UI_ACCENT : UI_DIM, cfg.aprsFi ? "on" : "off");
-    val(40, UI_DIM, LAUNCH_H_NAME[cfg.launchH]);
-    val(48, UI_DIM, RADIUS_NAME[cfg.nearR]);
-    val(49, UI_DIM, RADIUS_NAME[cfg.landR]);
-    // With the hunting apps on, the modem sleep is forced on (Bluetooth needs it: pushUploaderCfg).
-    val(47, cfg.wifiPs || cfg.apps ? UI_ACCENT : UI_DIM, cfg.wifiPs ? "on" : cfg.apps ? "on (apps)" : "off");
-    {
-        static const char *const MM[MIN_MOVE_N] = {"off", "200 m", "500 m", "1 km"};
-        val(37, UI_DIM, FIX_WAIT_NAME[cfg.fixWait]);
-        val(38, cfg.minMove ? UI_ACCENT : UI_DIM, MM[cfg.minMove]);
-    }
-    val(36, cfg.aprsFiCmt ? UI_ACCENT : UI_DIM, cfg.aprsFiCmt ? "on" : "off");
-    val(8, cfg.dbgServer ? UI_ACCENT : UI_DIM, !cfg.dbgServer ? "off" : st.wifiConnected ? "on, /debug" : "connecting");
-    val(42, cfg.webUi ? UI_ACCENT : UI_DIM, !cfg.webUi ? "off" : st.wifiConnected ? st.ip : "connecting");
-    if (gpsSeen) snprintf(b, sizeof(b), "%s %lu", gps_model_name(gpsModel), (unsigned long)gpsBaud);
-    val(50, gpsSeen ? UI_DIM : UI_WARN, gpsSeen ? b : gpsAutoReset ? "not found" : "searching");
-    val(39, strcmp(cfg.dbgPass, DEBUG_PASS_DEFAULT) ? UI_DIM : UI_WARN,
-        strcmp(cfg.dbgPass, DEBUG_PASS_DEFAULT) ? "changed" : "default");
-    val(9, cfg.apps ? UI_ACCENT : UI_DIM, APPS[cfg.apps]);
-    val(10, input_touch_ok() && cfg.touch ? UI_ACCENT : UI_DIM, !input_touch_ok() ? "not found" : cfg.touch ? "on" : "off");
-    {
-        char clk[12], z[12];
-        localClock(clk, sizeof(clk), false);
-        tz_offset_name(cfg.tzMin, z, sizeof(z));
-        snprintf(b, sizeof(b), "%s  %s", z, clk);
-        val(12, UI_DIM, b);
-        val(24, cfg.dst == TZ_DST_EU ? UI_DIM : UI_ACCENT, dstName());
-    }
-    {
-        val(13, UI_DIM, BRIGHT_NAME[cfg.bright]);
-        val(14, UI_LABEL, "Alt+B");
-        val(15, UI_DIM, th->name);
-        static const char *const DIMN[4] = {"always on", "1 min", "5 min", "10 min"};
-        val(16, UI_DIM, DIMN[cfg.dim]);
-        static const char *const ALN[4] = {"off", "1 min", "2 min", "5 min"};
-        val(33, cfg.autoLock ? UI_ACCENT : UI_DIM, ALN[cfg.autoLock]);
-        val(34, cfg.tbSpeed ? UI_ACCENT : UI_DIM, TB_NAME[cfg.tbSpeed]);
-        val(17, cfg.fullFrames ? UI_ACCENT : UI_DIM, cfg.fullFrames ? "on" : "off");
-        snprintf(b, sizeof(b), "%.1f kHz%s", Sx1262::BW_KHZ[cfg.bwIdx], cfg.bwIdx == BW_DEFAULT ? "" : " (default 14.6)");
-        val(43, cfg.bwIdx == BW_DEFAULT ? UI_LABEL : UI_WARN, b);
-#if PRED_SERVER
-        val(44, cfg.psOn ? UI_BAD : UI_DIM, cfg.psOn ? "on" : "off");
-        val(45, cfg.psUrl[0] ? UI_DIM : UI_LABEL, cfg.psUrl[0] ? "change" : "set"); // not shown: screenshots
-        val(46, cfg.psTok[0] ? UI_DIM : UI_LABEL, cfg.psTok[0] ? "change" : "set");
-#endif
-        if (cfg.stype == ST_AUTO) snprintf(b, sizeof(b), "auto (%s)", sonde_type_name(rxType));
-        else snprintf(b, sizeof(b), "%s", sonde_type_name(cfg.stype));
-        val(18, cfg.stype == ST_AUTO ? UI_DIM : UI_ACCENT, b);
-        int pi = activePreset();
-        if (pi >= 0) snprintf(b, sizeof(b), "%.16s", plist[pi].name[0] ? plist[pi].name : sonde_type_name(plist[pi].type));
-        else snprintf(b, sizeof(b), nPlist ? "auto (%d in list)" : "none", nPlist);
-        val(19, pi >= 0 ? UI_ACCENT : UI_DIM, b);
-        val(20, UI_LABEL, ABOUT_AUTHOR);
-    }
-    {
-        bool fresh = st.netOkS >= 0 && st.netOkS < 300; // a server answered in the last 5 min
-        const char *t = !cfg.net               ? "off"
-                        : !st.wifiConnected    ? "connecting"
-                        : fresh && netTimeOk() ? "online"
-                        : st.netFails          ? "no internet"
-                        : fresh                ? "no time yet"
-                                               : "connected";
-        val(11, !cfg.net ? UI_DIM : st.netFails && !fresh ? UI_WARN : UI_ACCENT, t);
-    }
-}
-
-static void drawSettings()
-{
-    char b[96];
-    UploaderStatus st;
-    uploader_status(&st);
-    const int nRows = SET_TAB_N[setTab];
-    if (setFocus >= nRows) setFocus = nRows - 1;
-    if (setFocus < setTop) setTop = setFocus;
-    if (setFocus >= setTop + SET_VISIBLE) setTop = setFocus - SET_VISIBLE + 1;
-    drawStatusBar();
-    for (int t = 0; t < SET_TABS; t++) drawTab(t, SET_TAB_NAME[t], t == setTab);
-    cardFrame(4, 42, 312, 148);
-    cardFrame(4, 193, 312, 20);
-    // A scrolling tab keeps a strip on the right for the scroll marks. The selection bar is drawn first and
-    // covers the whole text cell (16 px); text is drawn without background so no row paints over another.
-    const bool scrolls = nRows > SET_VISIBLE;
-    const int right = scrolls ? 300 : 308;
-    gfx.fillRoundRect(6, SET_Y0 + SET_ROW_H * (setFocus - setTop) - 1, right - 2, SET_ROW_H + 1, 3, UI_LINE);
-    auto val = [&](int i, uint16_t col, const char *t) {
-        int r = setRowOf(i);
-        int row = r - setTop;
-        if (r < 0 || row < 0 || row >= SET_VISIBLE) return;
-        int y = SET_Y0 + SET_ROW_H * row;
-        if (r == setFocus && col == UI_LINE) col = UI_LABEL; // grey values ("n/a") on the grey bar
-        gfx.setTextPadding(0);
-        if (nRows <= 10) { // digit of the row
-            char n[4];
-            snprintf(n, sizeof(n), "%d", (r + 1) % 10);
-            gfx.setTextColor(UI_ACCENT);
-            gfx.drawString(n, 12, y, 2);
-        }
-        gfx.setTextColor(UI_TEXT);
-        gfx.drawString(SET_NAME[i], nRows <= 10 ? 30 : 12, y, 2);
-        gfx.setTextDatum(TR_DATUM);
-        gfx.setTextColor(col);
-        gfx.drawString(t, right, y, 2);
-        gfx.setTextDatum(TL_DATUM);
-    };
-    settingsValues(val);
-    // Scroll marks in the right strip, at the first and the last visible row.
-    if (setTop > 0) gfx.fillTriangle(309, SET_Y0 + 2, 305, SET_Y0 + 9, 313, SET_Y0 + 9, UI_LABEL);
-    if (setTop + SET_VISIBLE < nRows) {
-        int yb = SET_Y0 + SET_ROW_H * SET_VISIBLE - 4;
-        gfx.fillTriangle(309, yb, 305, yb - 7, 313, yb - 7, UI_LABEL);
-    }
-
-    // One status line: Wi-Fi, then the app link.
-    BleStatus bs;
-    ble_status(&bs);
-    const char *wifi = !st.wifiOn ? "Wi-Fi off" : !st.wifiConnected ? "Wi-Fi connecting" : st.ip;
-    if (!cfg.apps) snprintf(b, sizeof(b), "%s", wifi);
-    else snprintf(b, sizeof(b), "%s   %s %s%s", wifi, bs.name, bs.subscribed ? "app: linked" : "app: waiting",
-                  rdz_link_client() ? " +Wi-Fi app" : "");
-    fitText(b, 1, 300);
-    cardText(10, 199, 300, 1, UI_LABEL, b);
-    if (aboutOpen) {
-        drawAbout();
-        return bottomLine("About   -   any key or tap: close", UI_LABEL);
-    }
-    if (wifiStatOpen) {
-        drawWifiStat();
-        return bottomLine("Wi-Fi   -   any key or tap: close", UI_LABEL);
-    }
-    if (shInfoOpen) {
-        drawShInfo();
-        return bottomLine("SondeHub   -   any key or tap: close", UI_LABEL);
-    }
-    if (wifiPassOpen) {
-        popFrame();
-        gfx.setTextPadding(0);
-        gfx.setTextColor(UI_LABEL, UI_PANEL);
-        gfx.drawString("Password of", 14, 48, 2);
-        char t[40];
-        snprintf(t, sizeof(t), "%.32s", wifiPickSsid[0] ? wifiPickSsid : cfg.ssid);
-        fitText(t, 4, 290);
-        gfx.setTextColor(UI_TEXT, UI_PANEL);
-        gfx.drawString(t, 14, 68, 4);
-        gfx.drawRoundRect(10, 110, 300, 30, 4, UI_ACCENT);
-        String shown = textInput + "_";
-        while (shown.length() > 1 && gfx.textWidth(shown.c_str(), 2) > 286) shown.remove(0, 1); // the end stays in view
-        gfx.setTextColor(UI_MSG, UI_PANEL);
-        gfx.drawString(shown.c_str(), 18, 117, 2);
-        gfx.setTextColor(UI_LABEL, UI_PANEL);
-        gfx.drawString(cfg.pass[0] ? "Enter alone keeps the saved password" : "type it, then Enter", 14, 156, 2);
-        return bottomLine("Enter: save   Esc: back to the list", UI_LABEL);
-    }
-    if (wifiOpen) {
-        wifiScanTake();
-        int n = wifiN;
-        popFrame();
-        if (n <= 0) {
-            gfx.setTextPadding(0);
-            gfx.setTextColor(UI_LABEL, UI_PANEL);
-            gfx.drawString(n == -1 ? "scanning..." : n == 0 ? "no networks found" : "scan failed", 10, 48, 2);
-        }
-        if (wifiFocus >= n) wifiFocus = n > 0 ? n - 1 : 0;
-        int top = listTop(wifiFocus, WIFI_ROWS);
-        for (int r = 0; r < WIFI_ROWS && top + r < n; r++) {
-            int i = top + r, y = POP_Y0 + r * POP_ROW_H;
-            bool sel = i == wifiFocus, cur = !strcmp(wifiNets[i].ssid, cfg.ssid);
-            uint16_t bg = sel ? UI_LINE : UI_PANEL;
-            if (sel) rowHighlight(y, POP_ROW_H - 1);
-            char name[34], sig[16];
-            snprintf(name, sizeof(name), "%s", wifiNets[i].ssid);
-            for (size_t k = strlen(name); k && gfx.textWidth(name, 2) > 200; k--) name[k - 1] = 0;
-            gfx.setTextPadding(0);
-            gfx.setTextColor(cur ? UI_GOOD : UI_TEXT, bg);
-            gfx.drawString(name, 10, y, 2);
-            snprintf(sig, sizeof(sig), "%d dBm %s", wifiNets[i].rssi, wifiNets[i].secure ? "lock" : "open");
-            gfx.setTextDatum(TR_DATUM);
-            gfx.setTextColor(UI_LABEL, bg);
-            gfx.drawString(sig, 308, y, 2);
-            gfx.setTextDatum(TL_DATUM);
-        }
-        return bottomLine(n > 0 ? "Enter: use this network   Back: close" : "Back: close", UI_LABEL);
-    }
-    if (savedOpen) {
-        popFrame();
-        int nr = nWifiSaved + 1;
-        if (savedFocus >= nr) savedFocus = nr - 1;
-        int top = listTop(savedFocus, SAVED_ROWS);
-        for (int r = 0; r < SAVED_ROWS && top + r < nr; r++) {
-            int row = top + r, y = POP_Y0 + r * POP_ROW_H;
-            bool sel = row == savedFocus;
-            uint16_t bg = sel ? UI_LINE : UI_PANEL;
-            if (sel) rowHighlight(y, POP_ROW_H - 1);
-            gfx.setTextPadding(0);
-            if (row == 0) {
-                char t[48];
-                snprintf(t, sizeof(t), cfg.ssid[0] ? "+ save this network (%s)" : "+ save this network", cfg.ssid);
-                for (size_t k = strlen(t); k && gfx.textWidth(t, 2) > 298; k--) t[k - 1] = 0;
-                gfx.setTextColor(UI_ACCENT, bg);
-                gfx.drawString(t, 10, y, 2);
-                continue;
-            }
-            const SavedNet &w = wifiSaved[row - 1];
-            bool cur = !strcmp(w.ssid, cfg.ssid);
-            char name[34];
-            snprintf(name, sizeof(name), "%s", w.ssid);
-            for (size_t k = strlen(name); k && gfx.textWidth(name, 2) > 220; k--) name[k - 1] = 0;
-            gfx.setTextColor(cur ? UI_GOOD : UI_TEXT, bg);
-            gfx.drawString(name, 10, y, 2);
-            gfx.setTextDatum(TR_DATUM);
-            gfx.setTextColor(UI_LABEL, bg);
-            gfx.drawString(cur ? "in use" : w.pass[0] ? "lock" : "open", 308, y, 2);
-            gfx.setTextDatum(TL_DATUM);
-        }
-        if (!nWifiSaved) {
-            gfx.setTextColor(UI_LABEL, UI_PANEL);
-            gfx.drawString(sdOk ? "no saved networks yet" : "no SD card", 10, POP_Y0 + POP_ROW_H, 2);
-        }
-        return bottomLine(savedFocus ? "Enter: use   $: delete   Back: close" : "Enter: save   Back: close",
-                          UI_LABEL);
-    }
-    if (tzOpen) {
-        popFrame();
-        int top = listTop(tzFocus, TZ_ROWS);
-        for (int r = 0; r < TZ_ROWS && top + r < TZ_ZONE_COUNT; r++) {
-            int i = top + r, y = POP_Y0 + r * POP_ROW_H;
-            bool sel = i == tzFocus, cur = TZ_ZONES[i].min == cfg.tzMin;
-            uint16_t bg = sel ? UI_LINE : UI_PANEL;
-            if (sel) rowHighlight(y, POP_ROW_H - 1);
-            char z[12];
-            tz_offset_name(TZ_ZONES[i].min, z, sizeof(z));
-            gfx.setTextPadding(0);
-            gfx.setTextColor(cur ? UI_GOOD : UI_TEXT, bg);
-            gfx.drawString(z, 10, y, 2);
-            gfx.setTextColor(cur ? UI_GOOD : UI_LABEL, bg);
-            gfx.drawString(TZ_ZONES[i].places, 96, y, 2);
-        }
-        return bottomLine("winter time; DST in the next row", UI_LABEL);
-    }
-    if (presetOpen) {
-        popFrame();
-        int top = listTop(presetFocus, PRESET_ROWS);
-        int act = activePreset();
-        for (int r = 0; r < PRESET_ROWS && top + r < nPresetRows; r++) {
-            int row = top + r, i = presetRows[row], y = POP_Y0 + r * POP_ROW_H;
-            bool sel = row == presetFocus;
-            uint16_t bg = sel ? UI_LINE : UI_PANEL;
-            if (sel) rowHighlight(y, POP_ROW_H - 1);
-            gfx.setTextPadding(0);
-            if (i < 0) { // auto, or the action at the end
-                gfx.setTextColor(i == -1 && act < 0 ? UI_GOOD : UI_ACCENT, bg);
-                gfx.drawString(i == -1 ? "auto  (no preset: the type is found)" : "+ add the European launch sites", 10, y, 2);
-                continue;
-            }
-            const Preset &p = plist[i];
-            char f[12], name[32];
-            snprintf(f, sizeof(f), "%lu.%03lu", (unsigned long)(p.khz / 1000), (unsigned long)(p.khz % 1000));
-            gfx.setTextColor(i == act ? UI_GOOD : UI_TEXT, bg);
-            gfx.drawString(f, 10, y, 2);
-            gfx.setTextColor(UI_LABEL, bg);
-            gfx.drawString(p.type == ST_AUTO ? "" : sonde_type_short(p.type), 64, y, 2);
-            int gw = p.group[0] ? gfx.textWidth(p.group, 1) + 8 : 0;
-            snprintf(name, sizeof(name), "%s", p.name);
-            for (size_t n = strlen(name); n && gfx.textWidth(name, 2) > 308 - gw - 122; n--) name[n - 1] = 0;
-            gfx.setTextColor(i == act ? UI_GOOD : UI_TEXT, bg);
-            gfx.drawString(name, 122, y, 2);
-            if (gw) {
-                gfx.setTextDatum(TR_DATUM);
-                gfx.setTextColor(UI_LABEL, bg);
-                gfx.drawString(p.group, 308, y + 4, 1);
-                gfx.setTextDatum(TL_DATUM);
-            }
-        }
-        if (nPresetRows == 1) {
-            gfx.setTextColor(UI_LABEL, UI_PANEL);
-            gfx.drawString("nothing found", 10, 48, 2);
-        }
-        char t[48];
-        if (presetQuery[0]) snprintf(t, sizeof(t), "search: %s_   %d found", presetQuery, nPresetRows - 1);
-        else snprintf(t, sizeof(t), "type: search  < > country  $: delete");
-        return bottomLine(t, presetQuery[0] ? UI_ACCENT : UI_LABEL);
-    }
-    bottomLine(SET_TAB_N[setTab] <= 10 ? "0-9/click change   space: tab" : "click change   space: tab", UI_LABEL);
-}
-
-// ---- Map screen ----
-
-static void trackPointAdd(double lat, double lon)
-{
-    if (nTrk && millis() - trkMs < TRK_INTERVAL_MS) return;
-    trkMs = millis();
-    if (nTrk == TRK_MAX) { // full: keep every other point
-        for (int i = 0; i < TRK_MAX / 2; i++) {
-            trkLat[i] = trkLat[2 * i];
-            trkLon[i] = trkLon[2 * i];
-        }
-        nTrk = TRK_MAX / 2, trkGen++;
-    }
-    trkLat[nTrk] = (float)lat;
-    trkLon[nTrk] = (float)lon;
-    nTrk++;
-}
-
-#define MAP_BTN 30
-#define MAP_BTN_X (320 - MAP_BTN - 6)
-#define MAP_BTN_Y 8
-#define QR_BTN_X 6
-#define QR_BTN_Y 8
-
-// ---- QR code of a position: the phone camera opens Google Maps with navigation to it ----
-
-static bool qrPoint(int mode, double *lat, double *lon)
-{
-    if (mode == 1 && track.have) {
-        *lat = track.lat;
-        *lon = track.lon;
-        return true;
-    }
-    int eta;
-    bool sh;
-    return mode == 2 && bestPred(lat, lon, &eta, &sh);
-}
-
-// Opens the QR (sonde first), or switches to the other point when both exist.
-static void qrNext()
-{
-    double la, lo;
-    bool sonde = qrPoint(1, &la, &lo), land = qrPoint(2, &la, &lo);
-    if (!sonde && !land) return setMsg("no sonde position or landing point yet");
-    if (qrMode == 0) qrMode = sonde ? 1 : 2;
-    else if (qrMode == 1 && land) qrMode = 2;
-    else if (qrMode == 2 && sonde) qrMode = 1;
-}
-
-static void drawQr()
-{
-    double lat, lon;
-    if (!qrPoint(qrMode, &lat, &lon)) {
-        qrMode = 0;
-        return;
-    }
-    char url[120];
-    snprintf(url, sizeof(url), "https://www.google.com/maps/dir/?api=1&destination=%.6f,%.6f", lat, lon);
-    gfx.fillSprite(UI_BG);
-    int side = drawQrCode(url, 4, 4, 212); // stays above the bottom bar
-    if (!side) {
-        qrMode = 0;
-        return setMsg("QR: text too long");
-    }
-    // Caption on the right.
-    int cx = side + 12;
-    char b[24];
-    cardText(cx, 10, 320 - cx, 2, UI_ACCENT, qrMode == 1 ? "SONDE" : "LANDING");
-    snprintf(b, sizeof(b), "%.5f", lat);
-    cardText(cx, 32, 320 - cx, 2, UI_POS, b);
-    snprintf(b, sizeof(b), "%.5f", lon);
-    cardText(cx, 50, 320 - cx, 2, UI_POS, b);
-    cardText(cx, 80, 320 - cx, 1, UI_LABEL, "scan with the");
-    cardText(cx, 92, 320 - cx, 1, UI_LABEL, "phone camera:");
-    cardText(cx, 104, 320 - cx, 1, UI_LABEL, "Google Maps");
-    cardText(cx, 116, 320 - cx, 1, UI_LABEL, "navigation");
-    double l2, o2;
-    if (qrPoint(qrMode == 1 ? 2 : 1, &l2, &o2)) {
-        cardText(cx, 150, 320 - cx, 1, UI_TEXT, "tap / click:");
-        cardText(cx, 162, 320 - cx, 1, UI_TEXT, qrMode == 1 ? "landing point" : "sonde position");
-    }
-    cardText(cx, 196, 320 - cx, 1, UI_LABEL, "Back: map");
-}
-
-// ---- World map download (mapdl): button on the map page when /maps has no tiles, then a progress page ----
-#define MAPDL_BTN_X 60
-#define MAPDL_BTN_Y 130
-#define MAPDL_BTN_W 200
-#define MAPDL_BTN_H 32
-static char mapDlLast[48] = ""; // why the last download ended without a map, "" = none
-
-static bool mapDlButtonHit(const InputEvent &e)
-{
-    return e.x >= MAPDL_BTN_X && e.x < MAPDL_BTN_X + MAPDL_BTN_W && e.y >= MAPDL_BTN_Y - 6 &&
-           e.y < MAPDL_BTN_Y + MAPDL_BTN_H + 6;
-}
-
-// The button only asks: the download starts from the Yes of the question.
-static void mapDlAsk()
-{
-    const char *why = mapdl_check(sdOk, cfg.ssid[0] != 0);
-    if (why) return setMsg(why);
-    askOpen(ASK_MAPDL, "Download the world map?",
-            "Basic map, the whole world (zoom 0-6)\n8.5 MB from GitHub, needs Wi-Fi\nRadio paused during the download");
-}
-
-static void mapDlBegin()
-{
-    char ua[40];
-    snprintf(ua, sizeof(ua), "T-Deck-SondeTracker/%s", FW_NAME);
-    mapDlLast[0] = 0;
-    logLine(logPath, "# map download: start");
-    mapdl_start(ua);
-    pushUploaderCfg(); // Wi-Fi on for the download
-}
-
-static void mapDlStopAsk()
-{
-    askOpen(ASK_MAPDL_STOP, "Stop the map download?", "The files written so far are deleted");
-}
-
-static void drawMapDlButton()
-{
-    gfx.fillRoundRect(MAPDL_BTN_X, MAPDL_BTN_Y, MAPDL_BTN_W, MAPDL_BTN_H, 5, UI_ACCENT);
-    gfx.setTextDatum(MC_DATUM);
-    gfx.setTextPadding(0);
-    gfx.setTextColor(UI_BG, UI_ACCENT);
-    gfx.drawString("Download world map", 160, MAPDL_BTN_Y + MAPDL_BTN_H / 2, 2);
-    gfx.setTextColor(UI_LABEL, UI_BG);
-    gfx.drawString("Basic map of the whole world:", 160, MAPDL_BTN_Y + 48, 2);
-    gfx.drawString("coasts, borders, lakes (8.5 MB)", 160, MAPDL_BTN_Y + 64, 2);
-    gfx.setTextDatum(TL_DATUM);
-}
-
-static void drawMapDl()
-{
-    MapDlInfo i;
-    mapdl_info(&i);
-    char b[64];
-    huntText(2, 2, 320, 2, UI_ACCENT, "WORLD MAP DOWNLOAD");
-    uint32_t done = 0, total = 1;
-    if (i.stopping) {
-        snprintf(b, sizeof(b), i.state == MAPDL_STOP ? "Stopping..." : "Removing the files written...");
-    } else if (i.state == MAPDL_CLEAN) {
-        snprintf(b, sizeof(b), "Preparing the SD card...");
-    } else if (i.state == MAPDL_WIFI) {
-        snprintf(b, sizeof(b), "Connecting to Wi-Fi...");
-    } else if (i.state == MAPDL_GET) {
-        snprintf(b, sizeof(b), "Downloading %.1f / %.1f MB", i.got / 1048576.0, i.total / 1048576.0);
-        done = i.got, total = i.total;
-    } else {
-        snprintf(b, sizeof(b), "Unpacking %lu / %lu files", (unsigned long)i.files, (unsigned long)i.filesTotal);
-        done = i.files, total = i.filesTotal;
-    }
-    centerText(44, 2, UI_TEXT, b);
-    gfx.drawRect(10, 66, 300, 16, UI_LINE);
-    if (total && done) gfx.fillRect(12, 68, (int)(296.0f * (done > total ? total : done) / total), 12, UI_ACCENT);
-    snprintf(b, sizeof(b), "%lu s", (unsigned long)i.elapsedS);
-    centerText(88, 2, UI_LABEL, b);
-    centerText(120, 2, UI_WARN, "Radio paused: no sonde reception");
-    centerText(150, 2, UI_DIM, "Basic map, the whole world (zoom 0-6)");
-    centerText(180, 2, UI_LABEL, i.stopping ? "" : "Tap or click the trackball to stop");
-}
-
-// The main loop while the map downloads: SD steps, keys and the debug server only (radio paused).
-static void mapDlEnd(int r)
-{
-    if (r > 0) {
-        mapOk = mapview_begin(&tft, sdOk);
-        logLine(logPath, mapOk ? "# map download: world map installed" : "# map download: installed, map not readable");
-        setMsg(mapOk ? "world map installed" : "map installed, not readable");
-    } else {
-        snprintf(mapDlLast, sizeof(mapDlLast), "%s", mapdl_error());
-        char b[96];
-        snprintf(b, sizeof(b), "# map download: ended, %s", mapDlLast);
-        logLine(logPath, b);
-        setMsg(strcmp(mapDlLast, "stopped") ? "map download failed" : "map download stopped");
-    }
-    pushUploaderCfg(); // Wi-Fi back as the settings want it
-    applyRadio(true);
-    drawUi();
-    lastUi = millis();
-}
-
-static void mapDlLoop();
-
-static void drawMap()
-{
-    char b[96];
-    if (qrMode) {
-        drawQr();
-        if (qrMode) return bottomLine("QR: navigation on the phone", UI_LABEL);
-    }
-    bool me = myFixOk();
-    const GpsFix &g = nmea.fix;
-    if (!mapOk) {
-        huntText(2, 2, 320, 2, UI_ACCENT, "MAP");
-        snprintf(b, sizeof(b), "not available: %s", mapview_error());
-        centerText(40, 2, UI_WARN, b);
-        centerText(70, 2, UI_DIM, "Put PNG tiles on the SD card as");
-        centerText(88, 2, UI_DIM, "/maps/<zoom>/<x>/<y>.png and restart.");
-        if (mapDlLast[0]) {
-            snprintf(b, sizeof(b), "last try: %s", mapDlLast);
-            centerText(106, 2, UI_WARN, b);
-        } else {
-            centerText(106, 2, UI_DIM, "See the README, Offline map.");
-        }
-        if (mapview_no_tiles()) drawMapDlButton();
-        bottomLine("map not available", UI_LABEL);
-        return;
-    }
-    MapScene s = {};
-    s.haveMe = me;
-    s.meLat = g.lat;
-    s.meLon = g.lon;
-    s.meMoving = ownHeadingOk();
-    s.meCourse = ownHeading;
-    s.haveTarget = track.have;
-    s.tLat = track.lat;
-    s.tLon = track.lon;
-    s.targetManual = track.manual;
-    s.targetStale = track.restored || trackStale();
-    s.havePred = pred.ok && !track.manual;
-    s.pLat = pred.lat;
-    s.pLon = pred.lon;
-    s.haveSrvPred = psPredOk();
-    if (s.haveSrvPred) srvPoint(&s.srvLat, &s.srvLon, &s.srvEta);
-    const ShPrediction *sp = shPred();
-    s.haveShPred = shPredOk() && sp->n > 0;
-    if (s.haveShPred) {
-        s.shpLat = sp->landLat;
-        s.shpLon = sp->landLon;
-        s.shLat = sp->lat;
-        s.shLon = sp->lon;
-        s.nShPred = sp->n;
-    }
-    s.trkLat = trkLat;
-    s.trkLon = trkLon;
-    s.nTrk = nTrk;
-    crumb("map compose");
-    mapview_draw(s, &gfx);
-
-    if (track.have && me) {
-        double pl, pn;
-        int eta;
-        bool fromSh;
-        bool toPred = navPred && bestPred(&pl, &pn, &eta, &fromSh);
-        double tl = toPred ? pl : track.lat, tn = toPred ? pn : track.lon;
-        double dist, brg;
-        geo_dist_brg(g.lat, g.lon, tl, tn, &dist, &brg);
-        char d[16];
-        fmtDist(d, sizeof(d), dist, 2);
-        snprintf(b, sizeof(b), "%s%s%s %03.0f %s  alt %.0f  vV %+.1f", toPred ? predLabel() : "", toPred ? " " : "", d,
-                 brg, geo_cardinal(brg), track.alt, track.vV);
-    } else if (track.have) {
-        snprintf(b, sizeof(b), "no own GPS fix   alt %.0f  vV %+.1f", track.alt, track.vV);
-    } else {
-        snprintf(b, sizeof(b), "%s", me ? "no sonde position" : "no sonde position, no own GPS fix");
-    }
-    gfx.fillRect(0, 200, 320, 20, UI_PANEL);
-    cardText(6, 203, 308, 2, trackStale() && track.have ? UI_WARN : UI_TEXT, b);
-    // QR button, top left: three finder squares like a tiny QR code.
-    gfx.fillRoundRect(QR_BTN_X, QR_BTN_Y, MAP_BTN, MAP_BTN, 5, UI_PANEL);
-    gfx.drawRoundRect(QR_BTN_X, QR_BTN_Y, MAP_BTN, MAP_BTN, 5, UI_LINE);
-    for (int k = 0; k < 3; k++) {
-        int fx = QR_BTN_X + 6 + (k == 1 ? 11 : 0), fy = QR_BTN_Y + 6 + (k == 2 ? 11 : 0);
-        gfx.drawRect(fx, fy, 8, 8, UI_TEXT);
-        gfx.fillRect(fx + 3, fy + 3, 2, 2, UI_TEXT);
-    }
-    gfx.fillRect(QR_BTN_X + 18, QR_BTN_Y + 18, 3, 3, UI_TEXT);
-    gfx.fillRect(QR_BTN_X + 22, QR_BTN_Y + 21, 2, 3, UI_TEXT);
-    // Touch zoom buttons on the right edge of the map.
-    for (int i = 0; i < 2; i++) {
-        int y = MAP_BTN_Y + i * (MAP_BTN + 6);
-        gfx.fillRoundRect(MAP_BTN_X, y, MAP_BTN, MAP_BTN, 5, UI_PANEL);
-        gfx.drawRoundRect(MAP_BTN_X, y, MAP_BTN, MAP_BTN, 5, UI_LINE);
-        gfx.fillRect(MAP_BTN_X + 8, y + MAP_BTN / 2 - 1, MAP_BTN - 16, 3, UI_TEXT);
-        if (i == 0) gfx.fillRect(MAP_BTN_X + MAP_BTN / 2 - 1, y + 8, 3, MAP_BTN - 16, UI_TEXT);
-    }
-    int z = mapview_zoom_level(), zt = mapview_tile_zoom_max();
-    char zx[8] = "";
-    if (z > zt) snprintf(zx, sizeof(zx), " x%d", 1 << (z - zt)); // digital enlargement
-    // Alternate the key hints with the tile counters, so a loading problem can be told apart.
-    if ((millis() / 4000) % 2) mapview_stats(b, sizeof(b));
-    else snprintf(b, sizeof(b), "z%d%s %s%s  i/o zoom  c centre", z, zx, mapview_center_name(), mapview_panned() ? "+" : "");
-    bottomLine(b, UI_LABEL);
-}
-
-// ---- Home page: eight large buttons, each with a line icon and a live status line ----
-
-#define HOME_COLS 4
-#define HOME_BTNS 8
-#define HOME_X0 4
-#define HOME_Y0 26
-#define HOME_W 75
-#define HOME_H 92
-#define HOME_GAP 4
-
-static void homeRect(int i, int *x, int *y)
-{
-    *x = HOME_X0 + (i % HOME_COLS) * (HOME_W + HOME_GAP);
-    *y = HOME_Y0 + (i / HOME_COLS) * (HOME_H + HOME_GAP);
-}
-
-static void drawIcon(int i, int cx, int cy, uint16_t c)
-{
-    switch (i) {
-    case 0: // hunt: compass with arrow
-        gfx.drawCircle(cx, cy, 15, c);
-        gfx.drawCircle(cx, cy, 14, c);
-        gfx.fillTriangle(cx, cy - 11, cx - 6, cy + 8, cx, cy + 3, c);
-        gfx.fillTriangle(cx, cy - 11, cx + 6, cy + 8, cx, cy + 3, UI_DIM);
-        break;
-    case 1: // map: folded sheet with a pin
-        gfx.drawLine(cx - 16, cy - 10, cx - 6, cy - 14, c);
-        gfx.drawLine(cx - 6, cy - 14, cx + 5, cy - 10, c);
-        gfx.drawLine(cx + 5, cy - 10, cx + 16, cy - 14, c);
-        gfx.drawLine(cx - 16, cy + 12, cx - 6, cy + 8, c);
-        gfx.drawLine(cx - 6, cy + 8, cx + 5, cy + 12, c);
-        gfx.drawLine(cx + 5, cy + 12, cx + 16, cy + 8, c);
-        gfx.drawLine(cx - 16, cy - 10, cx - 16, cy + 12, c);
-        gfx.drawLine(cx - 6, cy - 14, cx - 6, cy + 8, c);
-        gfx.drawLine(cx + 5, cy - 10, cx + 5, cy + 12, c);
-        gfx.drawLine(cx + 16, cy - 14, cx + 16, cy + 8, c);
-        gfx.fillCircle(cx + 10, cy - 3, 4, UI_POS);
-        break;
-    case 2: // signal: rising bars
-        for (int b = 0; b < 5; b++) {
-            int h = 6 + 5 * b;
-            gfx.fillRect(cx - 16 + 7 * b, cy + 13 - h, 5, h, b < 4 ? c : UI_LINE);
-        }
-        break;
-    case 3: // GPS: satellite with panels and waves
-        gfx.fillRect(cx - 4, cy - 4, 8, 8, c);
-        gfx.drawRect(cx - 16, cy - 3, 10, 6, c);
-        gfx.drawRect(cx + 6, cy - 3, 10, 6, c);
-        gfx.drawLine(cx - 6, cy, cx - 4, cy, c);
-        gfx.drawLine(cx + 4, cy, cx + 6, cy, c);
-        gfx.drawCircle(cx, cy + 16, 7, UI_DIM);
-        gfx.fillRect(cx - 8, cy + 16, 17, 9, UI_PANEL);
-        break;
-    case 4: // nearby: radar arcs around a dot
-        gfx.fillCircle(cx, cy + 10, 3, c);
-        for (int r = 9; r <= 25; r += 8) {
-            gfx.drawCircle(cx, cy + 10, r, c);
-            gfx.fillRect(cx - r - 1, cy + 11, 2 * r + 3, r + 1, UI_PANEL); // keep the upper half only
-        }
-        gfx.fillCircle(cx + 9, cy - 6, 3, UI_POS);
-        break;
-    case 7: // scan: peaks over a baseline
-        gfx.drawFastHLine(cx - 16, cy + 12, 33, c);
-        for (int k = 0; k < 9; k++) {
-            int h = (k == 3) ? 22 : (k == 6) ? 14 : 3 + (k * 7) % 5;
-            gfx.drawFastVLine(cx - 14 + 3 * k + (k > 4), cy + 12 - h, h, k == 3 ? UI_POS : c);
-        }
-        break;
-    case 5: // tools: a trace on a screen
-        gfx.drawRoundRect(cx - 16, cy - 12, 32, 24, 3, c);
-        gfx.drawLine(cx - 12, cy + 4, cx - 6, cy + 4, c);
-        gfx.drawLine(cx - 6, cy + 4, cx - 2, cy - 7, c);
-        gfx.drawLine(cx - 2, cy - 7, cx + 3, cy + 7, c);
-        gfx.drawLine(cx + 3, cy + 7, cx + 6, cy + 1, c);
-        gfx.drawLine(cx + 6, cy + 1, cx + 12, cy + 1, c);
-        break;
-    default: // settings: gear
-        for (int t = 0; t < 8; t++) {
-            float a = t * PI / 4;
-            int x = cx + (int)lroundf(cosf(a) * 13), y = cy + (int)lroundf(sinf(a) * 13);
-            gfx.fillCircle(x, y, 3, c);
-        }
-        gfx.fillCircle(cx, cy, 11, c);
-        gfx.fillCircle(cx, cy, 5, UI_PANEL);
-        break;
-    }
-}
-
-static void drawHome()
-{
-    static const char *const LABEL[HOME_BTNS] = {"Hunt", "Map", "Signal", "GPS", "Nearby", "Info", "Settings", "Scan"};
-    char st[HOME_BTNS][24];
-    // Status lines: what each page would show first.
-    if (track.have && myFixOk()) {
-        fmtDist(st[0], sizeof(st[0]), geo_distance_m(nmea.fix.lat, nmea.fix.lon, track.lat, track.lon), 1);
-    } else {
-        snprintf(st[0], sizeof(st[0]), "%s", huntId()[0] ? huntId() : track.manual ? "TARGET" : "no sonde");
-    }
-    if (mapOk) snprintf(st[1], sizeof(st[1]), "z%d %s", mapview_zoom_level(), mapview_center_name());
-    else snprintf(st[1], sizeof(st[1]), "no tiles");
-    snprintf(st[2], sizeof(st[2]), "%.0f dBm", haveLast && millis() - lastOkMs < 3000 ? lastRssi : rssiIdle);
-    if (myFixOk()) snprintf(st[3], sizeof(st[3]), "fix %u sat", nmea.fix.sats);
-    else snprintf(st[3], sizeof(st[3]), "%s", gpsSeen ? "no fix" : "no GPS");
-    if (!cfg.net) snprintf(st[4], sizeof(st[4]), "internet off");
-    else if (netr->sondesMs) snprintf(st[4], sizeof(st[4]), "%d sondes", netr->nSondes);
-    else snprintf(st[4], sizeof(st[4]), "waiting");
-    snprintf(st[5], sizeof(st[5]), "%.3f", cfg.freq);
-    snprintf(st[6], sizeof(st[6]), "%s", cfg.apps ? "apps on" : cfg.net ? "internet" : cfg.dbgServer ? "debug" : "");
-    snprintf(st[7], sizeof(st[7]), "400-406 MHz");
-
-    drawStatusBar();
-    for (int i = 0; i < HOME_BTNS; i++) {
-        int x, y;
-        homeRect(i, &x, &y);
-        bool sel = i == homeFocus;
-        gfx.fillRoundRect(x, y, HOME_W, HOME_H, 7, UI_PANEL);
-        if (sel) {
-            gfx.drawRoundRect(x, y, HOME_W, HOME_H, 7, UI_ACCENT);
-            gfx.drawRoundRect(x + 1, y + 1, HOME_W - 2, HOME_H - 2, 6, UI_ACCENT);
-        }
-        drawIcon(i, x + HOME_W / 2, y + 28, sel ? UI_ACCENT : UI_TEXT);
-        gfx.setTextDatum(TC_DATUM);
-        gfx.setTextPadding(0);
-        gfx.setTextColor(UI_TEXT, UI_PANEL);
-        gfx.drawString(LABEL[i], x + HOME_W / 2, y + 52, 2);
-        gfx.setTextColor(UI_LABEL, UI_PANEL);
-        fitText(st[i], 1, HOME_W - 6); // long DFM/M10 serials stay in their button
-        gfx.drawString(st[i], x + HOME_W / 2, y + 72, 1);
-        gfx.setTextColor(UI_LINE, UI_PANEL);
-        char n[2] = {(char)('1' + i), 0};
-        gfx.setTextDatum(TL_DATUM);
-        gfx.drawString(n, x + 6, y + 5, 1);
-    }
-    char clk[12], hb[40];
-    localClock(clk, sizeof(clk), false);
-    snprintf(hb, sizeof(hb), "%s   tap, trackball or 1-8", clk);
-    bottomLine(hb, UI_LABEL);
-}
-
-// ---- GPS page: fix state, satellites in view (signal bars), position, aid ----
-
-static void drawGps()
-{
-    char b[80];
-    const GpsFix &g = nmea.fix;
-    bool fix = myFixOk();
-    drawStatusBar();
-    cardFrame(4, 24, 312, 40);
-    cardFrame(4, 68, 312, 78);
-    cardFrame(4, 150, 312, 62);
-
-    // State: fix type and time to first fix, or how long we have been searching.
-    // Line 1: the state in large type. Line 2: details (only meaningful values).
-    uint32_t sec = millis() / 1000;
-    if (fix) snprintf(b, sizeof(b), "%s FIX", g.fixType == 2 ? "2D" : "3D");
-    else if (gpsSeen) snprintf(b, sizeof(b), "NO FIX  %lu:%02lu", (unsigned long)(sec / 60), (unsigned long)(sec % 60));
-    else snprintf(b, sizeof(b), "NO GPS DATA");
-    cardText(12, 28, 296, 4, fix ? UI_GOOD : gpsSeen ? UI_WARN : UI_BAD, b);
-    int k = 0;
-    if (fix) k = snprintf(b, sizeof(b), "%u used  HDOP %.1f  PDOP %.1f", g.sats, g.hdop, g.pdop);
-    else b[0] = 0;
-    if (firstFixMs) snprintf(b + k, sizeof(b) - k, "%sfirst fix after %lu s", k ? "   " : "", (unsigned long)(firstFixMs / 1000));
-    else if (!fix && gpsSeen) snprintf(b, sizeof(b), "searching since power-on");
-    cardText(12, 54, 296, 1, UI_LABEL, b);
-
-    // Satellites in view: one bar per satellite, height = signal (C/N0), grouped by constellation.
-    static const char SYS[GNSS_COUNT] = {'G', 'R', 'E', 'C', 'J'};
-    static const char *const SYSNAME[GNSS_COUNT] = {"GPS", "GLO", "GAL", "BDS", "QZS"};
-    int nBars = 0, inView = 0, tracked = 0;
-    const int x0 = 10, base = 128, maxH = 50, bw = 8;
-    for (int s = 0; s < GNSS_COUNT; s++) {
-        for (int i = 0; i < nmea.nSv[s]; i++) {
-            const SatInView &v = nmea.sv[s][i];
-            inView++;
-            if (!v.snr) continue;
-            tracked++;
-            if (nBars >= 30) continue;
-            int h = v.snr * maxH / 50;
-            if (h > maxH) h = maxH;
-            uint16_t col = v.snr >= 35 ? UI_GOOD : v.snr >= 25 ? UI_POS : UI_WARN;
-            int x = x0 + nBars * (bw + 2);
-            gfx.fillRect(x, base - h, bw, h, col);
-            char c[2] = {SYS[s], 0};
-            gfx.setTextPadding(0);
-            gfx.setTextColor(UI_LABEL, UI_PANEL);
-            gfx.drawString(c, x + 1, base + 3, 1);
-            nBars++;
-        }
-    }
-    gfx.drawFastHLine(x0, base, 300, UI_LINE);
-    k = snprintf(b, sizeof(b), "IN VIEW %d  TRACKED %d ", inView, tracked);
-    for (int s = 0; s < GNSS_COUNT; s++)
-        if (nmea.nSv[s]) k += snprintf(b + k, sizeof(b) - k, " %s %u", SYSNAME[s], nmea.nSv[s]);
-    cardText(10, 70, 300, 1, UI_LABEL, b);
-    if (!inView) cardText(12, 96, 290, 2, UI_LINE, gpsSeen ? "no satellites seen yet: sky in view?" : "no data");
-
-    // Position, time and aid.
-    if (fix) {
-        snprintf(b, sizeof(b), "%.6f  %.6f", g.lat, g.lon);
-        cardText(12, 154, 296, 2, UI_POS, b);
-        snprintf(b, sizeof(b), "%.0f m asl  %.1f km/h  %03.0f %s", g.altM, g.speedKmh, g.courseDeg, geo_cardinal(g.courseDeg));
-        cardText(12, 172, 296, 2, UI_TEXT, b);
-    } else {
-        if (myPosSaved) snprintf(b, sizeof(b), "last fix %.4f %.4f", myLat, myLon);
-        else snprintf(b, sizeof(b), "no position yet");
-        cardText(12, 154, 296, 2, UI_LINE, b);
-        cardText(12, 172, 296, 2, UI_LINE, "");
-    }
-    {
-        char clk[12];
-        localClock(clk, sizeof(clk), true);
-        snprintf(b, sizeof(b), "%s %s", clk, !cfg.tzMin && cfg.dst == TZ_DST_OFF ? "UTC" : "local");
-    }
-    cardText(12, 194, 90, 1, UI_LABEL, b);
-    if (aidSent) snprintf(b, sizeof(b), "aid: %s", aidText);
-    else if (gpsModel == GPS_MODEL_L76K) snprintf(b, sizeof(b), "aid: not for this GPS model");
-    else if (firstFixMs) snprintf(b, sizeof(b), "aid: not needed");
-    else snprintf(b, sizeof(b), "aid: needs time (net or sonde)");
-    cardText(100, 194, 210, 1, aidSent ? UI_GOOD : UI_LABEL, b);
-    bottomLine(cfg.net ? (netTimeOk() ? "internet: online" : "internet: no time yet") : "open sky helps the fix", UI_LABEL);
-}
-
-// Display push timing and skipped pushes, shown in the status.
-static uint32_t pushCount = 0, pushLastUs = 0, pushMaxUs = 0, pushLastMs = 0, pushHeld = 0, pushSame = 0, sumUs = 0;
-// A page identical to the one on the panel is not sent again, but at least this often it is: the panel was
-// seen ignoring a frame (see pushCanvas), and a lost frame must not stay on the screen.
-#define PUSH_REFRESH_MS 2000
-static uint32_t mapChangeMs = 0; // last zoom or centre change on the map
-#define MAP_HOLD_MS 2500         // keep the old map on the panel this long while new tiles load
-
-// The whole screen is rebuilt every time (static parts and compass included).
-static void drawUi()
-{
-    if (dimmed && !blLevel) { // screen off: nothing to show, save the time and the power
-        // ...but the sounds go on: the approach meter is normally fed while drawing its page.
-        if (screen == SCR_APPROACH && !scanning && cfg.vol) audio_meter(rssiIdle);
-        return;
-    }
-    {
-        char c[24];
-        snprintf(c, sizeof(c), "draw page %u%s", (unsigned)screen, qrMode ? " qr" : "");
-        crumb(c);
-    }
-    gfx.fillSprite(UI_BG);
-    navText[0] = 0;
-    navColor = UI_LABEL;
-    drawUiBody();
-    if (!scanning && !mapdl_busy()) drawNavBar();
-    if (askKind) drawAsk();
-    if (wifiTrialMs) drawWifiTrial();
-    // Map just zoomed or recentred: show it only once complete, not while tiles fill in.
-    if (screen == SCR_MAP && !qrMode && !scanning && mapOk && mapview_pending() > 0 && millis() - mapChangeMs < MAP_HOLD_MS) {
-        pushHeld++;
-        return;
-    }
-    uint32_t t = micros();
-    uint32_t sum = canvasSum();
-    sumUs = micros() - t;
-    if (sum && sum == lastPushSum && millis() - pushLastMs < PUSH_REFRESH_MS) {
-        pushSame++;
-        return;
-    }
-    t = micros();
-    // Display, radio and SD card share the SPI bus. The panel was seen ignoring a frame sent right after
-    // a radio or SD transfer: a NOP command first takes that hit.
-    pushCanvas();
-    lastPushSum = sum;
-    pushLastUs = micros() - t;
-    if (pushLastUs > pushMaxUs) pushMaxUs = pushLastUs;
-    pushCount++;
-    pushLastMs = millis();
-}
-
-static void drawUiBody()
-{
-    if (mapdl_busy()) drawMapDl();
-    else if (scanning) drawScan();
-    else if (screen == SCR_MAP) drawMap();
-    else if (screen == SCR_HUNT) drawHunt();
-    else if (screen == SCR_APPROACH) drawApproach();
-    else if (screen == SCR_SETTINGS) drawSettings();
-    else if (screen == SCR_HOME) drawHome();
-    else if (screen == SCR_GPS) drawGps();
-    else if (screen == SCR_NEARBY) drawNearby();
-    else drawDiag();
-}
-
 // ---- Keyboard ----
 
 // Keyboard read counters (debug).
@@ -4547,11 +2142,11 @@ static char readKey()
     return k;
 }
 
-static void changeFreq(double delta) { setFreq(cfg.freq + delta, true); }
+void changeFreq(double delta) { setFreq(cfg.freq + delta, true); }
 
 // "lat lon" in decimal degrees, separated by space or comma.
 // A target that is not a received sonde: typed coordinates, or a point taken from SondeHub.
-static void manualTrack(double lat, double lon)
+void manualTrack(double lat, double lon)
 {
     track = SondeTrack();
     track.have = true;
@@ -4561,429 +2156,19 @@ static void manualTrack(double lat, double lon)
     track.ms = millis();
 }
 
-static void setTarget(const String &text)
+void setTarget(const String &text)
 {
     String in = text;
     in.replace(',', ' ');
     double lat = 0, lon = 0;
     if (sscanf(in.c_str(), "%lf %lf", &lat, &lon) != 2 || lat < -90 || lat > 90 || lon < -180 || lon > 180 ||
         (lat == 0 && lon == 0)) {
-        return setMsg("target: type lat lon, e.g. 38.01 12.53");
+        return setMsg("target: lat lon, e.g. 38.01 12.53");
     }
     manualTrack(lat, lon);
     track.alt = myFixOk() ? nmea.fix.altM + nmea.fix.geoidSepM : 0;
     saveLastPos();
     setMsg("manual target set");
-}
-
-// ---- Settings ----
-
-// Text fields: empty input keeps the old value, a single '-' clears it.
-// fromDevice: typed on the T-Deck (a Wi-Fi password is then tried in the "Connecting to" window); the web
-// page sets its rows as they are.
-static void applyText(bool fromDevice = true)
-{
-    String in = textInput;
-    in.trim();
-    bool picked = fromDevice && editKind == 3 && wifiPickSsid[0]; // a new network: an empty password is a try too
-    if (in.length() == 0 && !picked) return;
-    if (in == "-") in = "";
-    if (editKind == 2) {
-        if (in.length() > 32) return setMsg("Wi-Fi name too long");
-        snprintf(cfg.ssid, sizeof(cfg.ssid), "%s", in.c_str());
-    } else if (editKind == 3) {
-        if (fromDevice) wifiTrialKeepPrev();
-        if (picked) snprintf(cfg.ssid, sizeof(cfg.ssid), "%s", wifiPickSsid);
-        wifiPickSsid[0] = 0;
-        snprintf(cfg.pass, sizeof(cfg.pass), "%s", in.c_str());
-    } else if (editKind == 8) { // '-' goes back to the default
-        if (in.length() >= sizeof(cfg.dbgPass)) return setMsg("web password: up to 23 characters");
-        snprintf(cfg.dbgPass, sizeof(cfg.dbgPass), "%s", in.length() ? in.c_str() : DEBUG_PASS_DEFAULT);
-        saveSettings();
-        return setMsg(in.length() ? "web password saved" : "web password: back to the default");
-#if PRED_SERVER
-    } else if (editKind == 9) {
-        if (in.length() >= sizeof(cfg.psUrl)) return setMsg("URL: up to 99 characters");
-        snprintf(cfg.psUrl, sizeof(cfg.psUrl), "%s", in.c_str());
-        if (!cfg.psUrl[0]) cfg.psOn = false;
-    } else if (editKind == 10) {
-        if (in.length() >= sizeof(cfg.psTok)) return setMsg("token: up to 99 characters");
-        snprintf(cfg.psTok, sizeof(cfg.psTok), "%s", in.c_str());
-        if (!cfg.psTok[0]) cfg.psOn = false;
-#endif
-    } else {
-        in.toUpperCase(); // the same callsign serves SondeHub and radiosondy.info (APRS wants capitals)
-        if (in.length() && !sh_callsign_ok(in.c_str())) return setMsg("callsign: 3-15 letters, digits, - _");
-        snprintf(cfg.call, sizeof(cfg.call), "%s", in.c_str());
-    }
-    if (!cfg.ssid[0] || !sh_callsign_ok(cfg.call)) cfg.shUpload = false;
-    if (!aprsReady()) cfg.aprsUp = cfg.aprsFi = false; // a new callsign needs its own passcode
-    settingDone();
-    setMsg("saved");
-    if (fromDevice && editKind == 3) wifiTrialStart(); // tried now, then the question to save it
-}
-
-static void settingsToggle(int item);
-
-// Next value of a setting that takes turns, with its message; saved at once.
-static void cycleSetting(uint8_t &v, int n, const char *const *msg)
-{
-    v = (uint8_t)((v + 1) % n);
-    setMsg(msg[v]);
-    saveSettings();
-}
-
-// The same with the message made of a format and the value name the settings row shows.
-static void cycleNamed(uint8_t &v, int n, const char *const *names, const char *fmt)
-{
-    v = (uint8_t)((v + 1) % n);
-    setMsgf(fmt, names[v]);
-    saveSettings();
-}
-
-// GPS speeds now and after the reset, in the question.
-static void askGpsReset()
-{
-    char b[160];
-    size_t k = 0;
-    auto add = [&](const char *fmt, ...) {
-        va_list ap;
-        va_start(ap, fmt);
-        int w = vsnprintf(b + k, sizeof(b) - k, fmt, ap);
-        va_end(ap);
-        if (w > 0) k = k + w < sizeof(b) ? k + w : sizeof(b) - 1;
-    };
-    if (!gpsSeen) add("GPS not heard at any speed\n");
-    else {
-        add("Now: %s at %lu baud\n", gps_model_name(gpsModel), (unsigned long)gpsBaud);
-        if (gpsFoundBaud && gpsFoundBaud != gpsBaud) add("Found at: %lu baud\n", (unsigned long)gpsFoundBaud);
-        if (gpsSavedBaud > 0) add("Saved for power-on: %ld baud\n", (long)gpsSavedBaud);
-        else if (gpsSavedBaud == 0) add("Saved for power-on: none\n");
-        else add("Saved for power-on: unknown\n");
-    }
-    if (gpsSeen && gpsModel == GPS_MODEL_UBLOX) add("After: 38400 baud, nothing saved");
-    else if (gpsSeen && gpsModel == GPS_MODEL_L76K) add("After: 9600 baud, slower next fix");
-    else add("After: 38400 (u-blox) or 9600 (L76K)");
-    askOpen(ASK_GPS_RESET, "Reset GPS to factory settings?", b);
-}
-
-static void settingsAction(int item)
-{
-    if (item < 0 || item >= SET_ROWS) return;
-    int r = setRowOf(item);
-    if (r >= 0) setFocus = r;
-#if PRED_SERVER
-    if (item == 44) {
-        if (cfg.psOn) {
-            cfg.psOn = false;
-            return settingDone("prediction server off");
-        }
-        if (needSsid()) return;
-        if (!cfg.psUrl[0] || !cfg.psTok[0]) return setMsg("server URL and token first");
-        return askOpen(ASK_UPLOAD_PS, "Send data to the prediction server?", "Are you sure? Real flights only");
-    }
-    if (item == 45) {
-        startEdit(9);
-        return setMsg("server URL, e.g. https://host:port");
-    }
-    if (item == 46) {
-        startEdit(10);
-        return setMsg("server token, Enter saves, - clears");
-    }
-#endif
-    if (item == 43) { // filters below 7 kHz cut the RS41 signal: the list goes 9.7 ... 39 kHz
-        cfg.bwIdx = (uint8_t)((cfg.bwIdx + 1) % Sx1262::BW_COUNT);
-        if (Sx1262::BW_KHZ[cfg.bwIdx] < 7.0f) cfg.bwIdx = 3;
-        radioChanged();
-        return setMsgf("bandwidth %.1f kHz%s", Sx1262::BW_KHZ[cfg.bwIdx],
-                       cfg.bwIdx == BW_DEFAULT ? " (default)" : " (default 14.6)");
-    }
-    if (item == 42) {
-        if (!cfg.webUi && needSsid()) return;
-        toggleSetting(cfg.webUi, "web interface on (user tdeck)", "web interface off");
-        return;
-    }
-    if (item < 10) return settingsToggle(item);
-    if (item == 13) {
-        cycleNamed(cfg.bright, 5, BRIGHT_NAME, "brightness %s");
-        blSet(BL_LEVEL[cfg.bright]);
-        return;
-    }
-    if (item == 16) {
-        static const char *const M[4] = {"screen always on", "screen off after 1 min", "screen off after 5 min",
-                                         "screen off after 10 min"};
-        return cycleSetting(cfg.dim, 4, M);
-    }
-    if (item == 17) {
-        cfg.fullFrames = !cfg.fullFrames;
-        cap.setFullFrames(cfg.fullFrames);
-        setMsg(cfg.fullFrames ? "full frames on: 320/518 bytes" : "full frames off: 255 + erasures");
-        saveSettings();
-        return;
-    }
-    if (item == 21 || item == 22) { // volume 0-9, a sample at the new level
-        uint8_t &v = item == 21 ? cfg.vol : cfg.fvol;
-        v = (v + 1) % 10;
-        saveSettings();
-        if (item == 21) audio_beep(1200, 60);
-        else if (cfg.sound) audio_frame_beep(1200, 40);
-        else audio_tick();
-        return;
-    }
-    if (item == 34) {
-        cycleNamed(cfg.tbSpeed, 3, TB_NAME, "trackball: %s");
-        input_set_trackball_step(TB_EDGES[cfg.tbSpeed]);
-        return;
-    }
-    if (item == 33) {
-        static const char *const M[4] = {"auto lock off (trackball 1.5 s locks)", "auto lock after 1 min without input",
-                                         "auto lock after 2 min without input", "auto lock after 5 min without input"};
-        return cycleSetting(cfg.autoLock, 4, M);
-    }
-    if (item == 23) {
-        static const char *const M[4] = {"screen timeout: screen off", "screen timeout: dimmed a little",
-                                         "screen timeout: dimmed more", "screen timeout: dimmed most"};
-        return cycleSetting(cfg.dimLvl, 4, M);
-    }
-    if (item == 18) return cycleSondeType();
-    if (item == 19) {
-        openPresetList(false);
-        return;
-    }
-    if (item == 50) return askGpsReset();
-    if (item == 20) {
-        aboutOpen = true;
-        return;
-    }
-    if (item == 51) {
-        wifiStatOpen = true;
-        return;
-    }
-    if (item == 15) {
-        cfg.theme = (cfg.theme + 1) % THEME_COUNT;
-        th = &THEMES[cfg.theme];
-        setMsgf("theme: %s", th->name);
-        saveSettings();
-        return;
-    }
-    if (item == 14) // reminder only: the keyboard handles Alt+B itself, the key never reaches this firmware
-        return setMsg("keyboard light: hold Alt and press B");
-    if (item == 25) return wifiScan();
-    if (item == 32) return savedOpenList();
-    if (item == 35) {
-        if (cfg.aprsFi) {
-            cfg.aprsFi = false;
-            settingDone("aprs.fi upload off");
-            return;
-        }
-        if (const char *m = aprsMissing()) return setMsg(m);
-        if (!posTo(POS_FI)) return setMsg("Send my position: choose all or aprs.fi first");
-        return askOpen(ASK_UPLOAD_APRSFI, "Show your position on aprs.fi?", "Are you sure? Everyone can see it");
-    }
-    if (item == 36) {
-        toggleSetting(cfg.aprsFiCmt, "aprs.fi: comment on (aprsfi.txt)", "aprs.fi: position only, no comment");
-        return;
-    }
-    if (item == 27) {
-        if (cfg.aprsUp) {
-            cfg.aprsUp = false;
-            settingDone("radiosondy.info upload off");
-            return;
-        }
-        if (const char *m = aprsMissing()) return setMsg(m);
-        return askOpen(ASK_UPLOAD_APRS, "Send data to radiosondy.info?", "Are you sure? Real flights only");
-    }
-    if (item == 28) return startEdit(7);
-    if (item == 39) {
-        startEdit(8);
-        return setMsg("web password (user tdeck), Enter saves, - = default");
-    }
-    if (item == 31) {
-        cfg.mobIcon = (cfg.mobIcon + 1) % APRS_MOBILE_ICONS;
-        setMsgf("mobile station icon on radiosondy.info: %s", APRS_MOBILE_NAME[cfg.mobIcon]);
-        settingDone();
-        return;
-    }
-    if (item == 29) {
-        cfg.staMob = (cfg.staMob + 1) % STA_MOB_N;
-        if (STA_MOB_S[cfg.staMob] < 60) setMsgf("mobile station: position every %u s", STA_MOB_S[cfg.staMob]);
-        else setMsgf("mobile station: position every %u min", STA_MOB_S[cfg.staMob] / 60);
-        settingDone();
-        return;
-    }
-    if (item == 40) {
-        cycleNamed(cfg.launchH, LAUNCH_H_N, LAUNCH_H_NAME, "next launches: %s");
-        launchGen++; // the open tab follows at once
-        return;
-    }
-    if (item == 48) return cycleNamed(cfg.nearR, RADIUS_N, RADIUS_NAME, "Near: sondes within %s");
-    if (item == 49) return cycleNamed(cfg.landR, RADIUS_N, RADIUS_NAME, "Landed: sondes within %s");
-    if (item == 41) {
-        cfg.shLog = !cfg.shLog;
-        setMsg(cfg.shLog ? "SondeHub JSON kept in sondehub/ (SD)" : "SondeHub JSON log off");
-        saveSettings();
-        return;
-    }
-    if (item == 37) {
-        return cycleNamed(cfg.fixWait, FIX_WAIT_N, FIX_WAIT_NAME, "position after %s of good GPS fix");
-    }
-    if (item == 38) {
-        static const char *const M[MIN_MOVE_N] = {"mobile: position at every update", "mobile: new position after 200 m",
-                                                  "mobile: new position after 500 m", "mobile: new position after 1 km"};
-        cycleSetting(cfg.minMove, MIN_MOVE_N, M);
-        pushUploaderCfg();
-        return;
-    }
-    if (item == 30) {
-        cfg.staFix = (cfg.staFix + 1) % STA_FIX_N;
-        setMsgf("fixed station: position every %u min", STA_FIX_MIN[cfg.staFix]);
-        settingDone();
-        return;
-    }
-    if (item == 47) {
-        toggleSetting(cfg.wifiPs, "Wi-Fi power save on: less current, the link may drop",
-                      cfg.apps ? "power save stays on while Hunting apps is on" : "Wi-Fi power save off: steadier link");
-        return;
-    }
-    if (item == 26) {
-        toggleSetting(cfg.shMobile, "station: mobile, shown as a chase car", "station: fixed receiver");
-        return;
-    }
-    if (item == 12) { // list of the zones, on the current one
-        tzOpen = true;
-        tzFocus = tz_zone_index(cfg.tzMin);
-        return;
-    }
-    if (item == 24) {
-        static const char *const M[TZ_DST_COUNT] = {"daylight saving: off", "daylight saving: on (+1 h)",
-                                                    "daylight saving: automatic, European dates"};
-        return cycleSetting(cfg.dst, TZ_DST_COUNT, M);
-    }
-    if (item == 11) {
-        if (!cfg.net && needSsid()) return;
-        toggleSetting(cfg.net, "internet on: time and GPS aid, no upload", "internet off");
-        return;
-    }
-    if (item == 10) {
-        if (!input_touch_ok()) return setMsg("no touch controller found");
-        cfg.touch = !cfg.touch;
-        input_set_touch(cfg.touch);
-        setMsg(cfg.touch ? "touch screen on" : "touch screen off");
-        saveSettings();
-    }
-}
-
-// Yes in the SondeHub question.
-static void uploadOn()
-{
-    if (!SH_TELEMETRY_APPROVED) return;
-    if (!cfg.ssid[0] || !sh_callsign_ok(cfg.call)) return setMsg("set Wi-Fi name and callsign first");
-    cfg.shUpload = true;
-    settingDone("SondeHub ON: real flights only!");
-}
-
-// Yes in the aprs.fi question.
-static void aprsFiOn()
-{
-    if (const char *m = aprsMissing()) return setMsg(m);
-    cfg.aprsFi = true;
-    aprsFiLoad(); // texts edited on the PC since the start
-    settingDone("aprs.fi ON: your position is public");
-}
-
-// Yes in the radiosondy.info question.
-static void aprsOn()
-{
-    if (const char *m = aprsMissing()) return setMsg(m);
-    cfg.aprsUp = true;
-    settingDone("radiosondy.info ON: real flights only!");
-}
-
-// APRS passcode entry: digits only; empty keeps the old one, '-' clears it.
-static void setAprsPass(const String &typed)
-{
-    String in = typed;
-    in.trim();
-    if (!in.length()) return;
-    if (in == "-") {
-        cfg.aprsPass = -1;
-        cfg.aprsUp = cfg.aprsFi = false;
-    } else {
-        for (unsigned i = 0; i < in.length(); i++)
-            if (in[i] < '0' || in[i] > '9') return setMsg("APRS passcode: digits only");
-        long v = in.toInt();
-        if (in.length() > 5 || v > 32767) return setMsg("APRS passcode: 0-32767");
-        cfg.aprsPass = (int32_t)v;
-        if (!aprsReady()) cfg.aprsUp = cfg.aprsFi = false;
-    }
-    settingDone();
-    if (cfg.aprsPass >= 0 && cfg.call[0] && cfg.aprsPass != aprs_passcode(cfg.call))
-        return setMsg("saved, but it does not match the callsign");
-    setMsg("saved");
-}
-
-// Items 0-9: frame sound, raw log, Wi-Fi name and password, callsign, SondeHub (3), debug server, apps.
-static void settingsToggle(int item)
-{
-    switch (item) {
-    case 0: // tick or pitch beep: a sample at the frame volume
-        cfg.sound = !cfg.sound;
-        if (cfg.sound) audio_frame_beep(1400, 40);
-        else audio_tick();
-        break;
-    case 1: cfg.rawLog = !cfg.rawLog; break;
-    case 2:
-    case 3:
-    case 4:
-        startEdit((uint8_t)item);
-        return;
-    case 5:
-        if (!SH_TELEMETRY_APPROVED) {
-            shInfoOpen = true;
-            return;
-        }
-        if (!cfg.shUpload && (!cfg.ssid[0] || !sh_callsign_ok(cfg.call))) {
-            return setMsg("set Wi-Fi name and callsign first");
-        }
-        if (!cfg.shUpload) return askOpen(ASK_UPLOAD_SH, "Send data to SondeHub?", "Are you sure? Real flights only");
-        cfg.shUpload = false;
-        setMsg("SondeHub upload off");
-        break;
-    case 6: cfg.shFlightOnly = !cfg.shFlightOnly; break;
-    case 7: {
-        static const char *const MSG[POS_N] = {"my position: shared nowhere", "my position: SondeHub, radiosondy, aprs.fi",
-                                               "my position: SondeHub only", "my position: radiosondy.info only",
-                                               "my position: aprs.fi only"};
-        cfg.sharePos = (cfg.sharePos + 1) % POS_N;
-        if (cfg.sharePos == POS_SH && !SH_TELEMETRY_APPROVED) {
-            cfg.sharePos = POS_RS; // not available yet: the info page says why, the choice goes on
-            shInfoOpen = true;
-        }
-        setMsg(MSG[cfg.sharePos]);
-        break;
-    }
-    case 8:
-        if (!cfg.dbgServer && needSsid()) return;
-        cfg.dbgServer = !cfg.dbgServer;
-        setMsg(cfg.dbgServer ? "debug server on (trusted networks only)" : "debug server off");
-        break;
-    case 9:
-        cfg.apps = (cfg.apps + 1) % 3;
-        if (cfg.apps == 2 && !cfg.ssid[0]) cfg.apps = 0; // the Wi-Fi link needs a network
-        // The apps can upload to SondeHub on their own: remind to check that in the app.
-        setMsg(cfg.apps ? "apps on: keep SondeHub off in the app" : "hunting apps off");
-        break;
-    default: return;
-    }
-    settingDone();
-}
-
-// Digit k: row 1-9 or 10 (key 0) of the current tab; nothing in a tab of more than ten rows.
-static void settingsKey(char k)
-{
-    if (SET_TAB_N[setTab] > 10) return;
-    int r = k == '0' ? 9 : k - '1';
-    if (r >= 0 && r < SET_TAB_N[setTab]) settingsAction(SET_TAB_ITEMS[setTab][r]);
 }
 
 // ---- Page navigation ----
@@ -5028,11 +2213,11 @@ static void goBack()
         qrMode = 0;
         return;
     }
-    enterPage(navDepth ? navStack[--navDepth] : SCR_HOME);
+    enterPage(navDepth ? navStack[--navDepth] : (uint8_t)SCR_HOME);
 }
 
 // Preset list over the settings page; with key j it opens from any page, ready for a search.
-static void openPresetList(bool fromKey)
+void openPresetList(bool fromKey)
 {
     if (!presetText) return setMsg("no presets");
     bool from = fromKey && screen != SCR_SETTINGS;
@@ -5064,7 +2249,6 @@ static void goHome()
 #define HOME_SCAN 0xFF
 static const uint8_t HOME_PAGE[8] = {SCR_HUNT,   SCR_MAP,  SCR_APPROACH, SCR_GPS,
                                      SCR_NEARBY, SCR_DIAG, SCR_SETTINGS, HOME_SCAN};
-static void scanStart();
 
 static void homeOpen(int i)
 {
@@ -5073,16 +2257,16 @@ static void homeOpen(int i)
     goPage(HOME_PAGE[i]);
 }
 
-static void setLocked(bool on)
+void setLocked(bool on)
 {
     screenLocked = on;
     logRemember(on ? "# screen locked" : "# screen unlocked");
-    setMsg(on ? "locked: hold the trackball 1.5 s to unlock" : "unlocked");
+    setMsg(on ? "locked: hold trackball 1.5 s" : "unlocked");
     audio_beep(on ? 900 : 1400, 50);
 }
 
 // Reads /aprsfi.txt; writes it with the built-in texts when missing (the user can then edit it).
-static void aprsFiLoad()
+void aprsFiLoad()
 {
     if (!sdOk) return;
     if (!SD.exists(aprsfiPath)) {
@@ -5129,7 +2313,7 @@ static void lockPoll()
 
 // Key actions shared with the web page.
 // Polarity: 0 automatic, 1 normal, 2 inverted.
-static void polSet(int m)
+void polSet(int m)
 {
     if (m < 0 || m > 2) return;
     cfg.autoInvert = m == 0;
@@ -5140,7 +2324,7 @@ static void polSet(int m)
 }
 
 // Where distance and arrow point: 0 the sonde, 1 the landing point (automatic choice), 2 the server's point.
-static void navSet(int m)
+void navSet(int m)
 {
     if (m == 2 && !psPredOk()) m = 0;
     navPred = m >= 1;
@@ -5152,7 +2336,7 @@ static void navSet(int m)
     else setMsg("nav: sonde position");
 }
 
-static void soundToggle()
+void soundToggle()
 {
     static uint8_t keepVol = 7, keepFvol = 7;
     char m[40];
@@ -5187,7 +2371,7 @@ static void handleKey(char k)
     }
     if (askKind) { // y / n answer at once; Enter takes the button in focus (No unless moved); Back is No
         if (k == 'y' || k == 'Y') askAnswer(true);
-        else if (k == 'n' || k == 'N' || k == 0x08 || k == 0x1B) askAnswer(false);
+        else if (k == 'n' || k == 'N' || ((k == 0x08 || k == 0x1B) && askKind != ASK_NEW_VERSION)) askAnswer(false);
         else if (askAltKey && (k == askAltKey || k == toupper(askAltKey))) askAltAnswer();
         else if (k == '\r' || k == '\n') askAnswer(askYes);
         return;
@@ -5433,7 +2617,10 @@ static void handleInput(const InputEvent &e)
         else if (e.type == IN_SELECT) askAnswer(askYes);
         else if (e.type == IN_TAP || e.type == IN_LONG) { // a tap outside the buttons is No
             bool inRow = e.y >= ASK_BTN_Y - 4 && e.y < ASK_BTN_Y + ASK_BTN_H + 4;
-            askAnswer(inRow && e.x >= ASK_YES_X && e.x < ASK_YES_X + ASK_BTN_W);
+            bool onYes = inRow && e.x >= ASK_YES_X && e.x < ASK_YES_X + ASK_BTN_W;
+            bool onNo = inRow && e.x >= ASK_NO_X && e.x < ASK_NO_X + ASK_BTN_W;
+            if (askKind == ASK_NEW_VERSION && !onYes && !onNo) return; // factory settings only on purpose
+            askAnswer(onYes);
         }
         return;
     }
@@ -5570,20 +2757,42 @@ static void handleInput(const InputEvent &e)
 
 // ---- Frame handling ----
 
-// Records the wind at this altitude and, while descending, predicts the landing point.
-static void updatePrediction()
+// Weather model winds in bins (setting "Prediction winds"), when the profile is recent and near the sonde; rebuilt
+// for the current time when a profile arrives and every 5 minutes.
+#define MODEL_MAX_AGE_MS (3UL * 3600 * 1000)
+#define MODEL_MAX_DIST_M 100000.0
+static const WindProfile *modelProfile()
+{
+    static WindProfile *bins = nullptr; // PSRAM
+    static uint32_t builtMs = 0, builtFor = 0;
+    if (cfg.predWinds == NET_WINDS_SONDE || !netr || !netr->modelMs || !netr->model.ok) return nullptr;
+    if (millis() - netr->modelMs > MODEL_MAX_AGE_MS ||
+        geo_distance_m(netr->model.lat, netr->model.lon, track.lat, track.lon) > MODEL_MAX_DIST_M)
+        return nullptr;
+    if (!bins) bins = (WindProfile *)ps_malloc(sizeof(WindProfile));
+    if (!bins) return nullptr;
+    if (builtFor != netr->modelMs || millis() - builtMs > 300000UL) {
+        if (!model_fill(&netr->model, nowUnix(), bins)) return nullptr;
+        builtFor = netr->modelMs;
+        builtMs = millis();
+    }
+    return bins;
+}
+
+// Records the wind at this altitude and, while descending, predicts the landing point. k: weight of the new
+// vertical speed (radio: a frame a second; internet: a position a minute).
+static void updatePrediction(float k = 0.2f)
 {
     pred_add(&wind, track.alt, track.vH, track.vDir);
-    vvEma = 0.8f * vvEma + 0.2f * track.vV;
+    vvEma = (1.0f - k) * vvEma + k * track.vV;
     if (vvEma > -1.5f) {
         pred.ok = false; // climbing, floating or already on the ground: the last position is the answer
         return;
     }
-    // Ground level: own altitude when known (ellipsoidal, like the sonde), else sea level.
     double ground = predGround();
     float dir = track.vDir * DEG_TO_RAD;
     pred = pred_landing(&wind, track.lat, track.lon, track.alt, -vvEma, track.vH * cosf(dir), track.vH * sinf(dir),
-                        ground);
+                        ground, modelProfile());
 }
 
 // Burst = a real ascent followed by three frames falling faster than 3 m/s.
@@ -5628,10 +2837,13 @@ static void handleCapture(const CaptureResult &c)
     stats.sync++;
     Rs41Result res;
     bool isRs41 = c.type == ST_RS41;
+    float afcUsed = afcActive() ? afc_tune_khz(&afc) : 0.0f, bwUsed = Sx1262::BW_KHZ[rxBwIdx()];
     bool ok = isRs41                ? decodeCapture(c, &res)
               : c.type == ST_DFM       ? decodeDfm(c, &res)
               : c.type == ST_IMET54    ? decodeImet54(c, &res)
                                        : decodeM10(c, &res);
+    int f01 = -1, f10 = -1; // bits read 1 instead of 0 and the opposite, RS41 frames corrected
+    if (ok && isRs41) afc_rs41_flips(capFrame, res.frameLen, c.p1, c.n1, c.invert, &f01, &f10);
     if (ok) {
         stats.eccOk++;
         lastOkMs = millis();
@@ -5640,6 +2852,7 @@ static void handleCapture(const CaptureResult &c)
             polInv[c.type] = c.invert;
             prefs.begin("rs41poc", false);
             prefs.putBytes("polinv", polInv, sizeof(polInv));
+            cfgBakDirtyMs = millis() | 1;
             prefs.end();
         }
         if (isRs41) rs41_calib_update(&calib, &res);
@@ -5676,7 +2889,6 @@ static void handleCapture(const CaptureResult &c)
     last = res;
     haveLast = true;
     lastRssi = c.rssiSync;
-
 
     float degC = -999;
     uint32_t txKhz = 0;
@@ -5797,14 +3009,27 @@ static void handleCapture(const CaptureResult &c)
         size_t k = strlen(b);
         snprintf(b + k, sizeof(b) - k, ",xd=%s,o3=%.3f", res.xdataStr, res.o3Valid ? res.o3Mpa : -1.0f);
     }
+    if (isRs41) { // receiver as it was for this frame, and the error sides (frequency correction, bench)
+        size_t k = strlen(b);
+        snprintf(b + k, sizeof(b) - k, ",afc=%.1f,rbw=%.1f,f01=%d,f10=%d,sync=%u,pre=%u", afcUsed, bwUsed, f01, f10,
+                 cap.rs41SyncBytes() * 8u, (unsigned)cap.rs41Preamble());
+    }
     logLine(logPath, b);
 
     if (cfg.rawLog) {
         // Same layout as earlier versions (mode field 0 = A) so old analysis scripts still work.
         static char r[32 + 2 * CAP_MAX_LEN];
         int k = snprintf(r, sizeof(r), "%lu,0,%d,P1,", (unsigned long)c.tSync, c.invert ? 1 : 0);
-        hexInto(r + k, c.p1, c.n1 < CAP_MAX_LEN ? c.n1 : CAP_MAX_LEN);
+        cfgtext_hex(r + k, c.p1, c.n1 < CAP_MAX_LEN ? c.n1 : CAP_MAX_LEN);
         logLine(rawPath, r);
+    }
+    if (f01 >= 0) {
+        int ecc = (res.ecc1 > 0 ? res.ecc1 : 0) + (res.ecc2 > 0 ? res.ecc2 : 0);
+        if (afcActive()) {
+            if (afc_frame(&afc, f01, f10, ecc)) afcRetune();
+        } else {
+            afc.lastF01 = f01, afc.lastF10 = f10, afc.lastErr = ecc;
+        }
     }
 }
 
@@ -5875,7 +3100,9 @@ static bool pollKeys()
 static char conBuf[128];
 static int conLen = 0;
 
-static void statusText(Print &o)
+static const char *const WS_STATE_NAME[] = {"off", "wait", "connecting", "open", "subscribed"}; // NET_WS_*
+
+void statusText(Print &o)
 {
     const GpsFix &g = nmea.fix;
     UploaderStatus st;
@@ -5900,14 +3127,19 @@ static void statusText(Print &o)
                  ws.wifiConnected && !strcmp(ws.ssid, cfg.ssid));
     }
     o.printf("STATUS slow");
-    for (const SlowStep &st : slowSteps)
-        if (st.ms) o.printf(" %s=%lums@%lus", st.name, (unsigned long)st.ms, (unsigned long)((millis() - st.atMs) / 1000));
+    for (const SlowStep &ss : slowSteps)
+        if (ss.ms) o.printf(" %s=%lums@%lus", ss.name, (unsigned long)ss.ms, (unsigned long)((millis() - ss.atMs) / 1000));
     o.printf("\n");
     char pol[ST_COUNT + 1]; // polarity remembered per type, in SondeType order (AUTO RS41 DFM M10 iMet54)
     for (int t = 0; t < ST_COUNT; t++) pol[t] = polInv[t] ? '1' : '0';
     pol[ST_COUNT] = 0;
     o.printf("STATUS type set=%s rx=%s rotates=%d presets=%d inv=%d ainv=%d polinv=%s bw=%.1f\n", sonde_type_name(cfg.stype),
              sonde_type_name(rxType), typeRotates(), nPlist, cfg.invert, cfg.autoInvert, pol, Sx1262::BW_KHZ[cfg.bwIdx]);
+    o.printf("STATUS lock sync=%u pre=%u afc=%u sign=%d off_khz=%.1f tune_khz=%.1f narrow=%d rbw=%.1f bwsearch=%.1f "
+             "bwlock=%.1f moves=%lu f01=%d f10=%d ecc=%d\n",
+             cap.rs41SyncBytes() * 8u, (unsigned)cap.rs41Preamble(), (unsigned)afc.cfg.mode, afc.cfg.sign, afc.offKhz,
+             afcActive() ? afc_tune_khz(&afc) : 0.0f, afc.narrow, Sx1262::BW_KHZ[rxBwIdx()], Sx1262::BW_KHZ[afcBwSearch],
+             Sx1262::BW_KHZ[afcBwLock], (unsigned long)afc.moves, afc.lastF01, afc.lastF10, afc.lastErr);
     o.printf("STATUS full on=%d full320=%lu full518=%lu cut=%lu short=%lu last_len=%d\n", cap.fullFrames(),
              (unsigned long)cap.nFull320, (unsigned long)cap.nFull518, (unsigned long)cap.nCut,
              (unsigned long)cap.nShort, capRes.n1);
@@ -5930,9 +3162,14 @@ static void statusText(Print &o)
         double bl, bn;
         int be;
         bool bsh = false, bok = bestPred(&bl, &bn, &be, &bsh);
-        o.printf("STATUS pred ok=%d lat=%.5f lon=%.5f time=%.0fs wind=%d%% nav_pred=%d source=%s\n", pred.ok, pred.lat,
-                 pred.lon, pred.timeS, pred.coveragePct, navPred,
-                 !bok ? "-" : predSrc == PSRC_SRV ? "srv" : bsh ? "sh" : "own");
+        o.printf("STATUS pred ok=%d lat=%.5f lon=%.5f time=%.0fs wind=%d%% nav_pred=%d source=%s winds=%s model=%d "
+                 "model_age=%lds n_wind=%lu n_elev=%lu dem=%.0f ground=%.0f net_pred=%d from_net=%d\n",
+                 pred.ok, pred.lat, pred.lon, pred.timeS, pred.coveragePct, navPred,
+                 !bok ? "-" : predSrc == PSRC_SRV ? "srv" : bsh ? "sh" : predSrc == PSRC_MODEL ? "model" : "own",
+                 PRED_WINDS_NAME[cfg.predWinds], pred.model,
+                 netr->modelMs ? (long)((millis() - netr->modelMs) / 1000) : -1L,
+                 (unsigned long)netr->perKind[NET_Q_WIND], (unsigned long)netr->perKind[NET_Q_ELEV],
+                 netr->haveDem ? netr->demM : -1.0f, predGround(), cfg.netPred, track.fromNet);
     }
 #if PRED_SERVER
     {
@@ -5983,14 +3220,17 @@ static void statusText(Print &o)
              (unsigned long)(aidMs / 1000), cfg.net, netTimeOk(), myPosSaved,
              fixGoodSince ? (unsigned long)((millis() - fixGoodSince) / 1000) : 0UL, fixStable());
     o.printf("STATUS sondehub follow=%s sondes=%d sondes_age=%lus pred=%d pred_land=%.5f,%.5f http=%d req=%lu fail=%lu "
-             "track_net=%d radio_sh_m=%.0f fast=%d stale=%d n_sondes=%lu n_pred=%lu n_landed=%lu n_summary=%lu n_sites=%lu "
-             "n_tawhiri=%lu launch_h=%lu launches=%d json_log=%d json_lines=%lu near_km=%u landed_km=%u\n",
+             "track_net=%d radio_sh_m=%.0f fast=%d stale=%d n_sondes=%lu n_landed=%lu n_summary=%lu n_sites=%lu "
+             "n_tawhiri=%lu tawhiri_denied=%d live=%d ws=%s ws_msgs=%lu ws_age=%lds ws_fails=%lu launch_h=%lu launches=%d json_log=%d json_lines=%lu near_km=%u landed_km=%u\n",
              followId(), netr->nSondes, netr->sondesMs ? (unsigned long)((millis() - netr->sondesMs) / 1000) : 0UL, shPredOk(),
              netr->pred.landLat, netr->pred.landLon, netr->lastHttp, (unsigned long)netr->requests, (unsigned long)netr->failures,
              track.fromNet, shDiffM, sondesFast, followStale, (unsigned long)netr->perKind[NET_Q_SONDES],
-             (unsigned long)netr->perKind[NET_Q_PRED], (unsigned long)netr->perKind[NET_Q_LANDED],
+             (unsigned long)netr->perKind[NET_Q_LANDED],
              (unsigned long)netr->perKind[NET_Q_SUMMARY], (unsigned long)netr->perKind[NET_Q_SITES],
-             (unsigned long)netr->perKind[NET_Q_TAWHIRI], (unsigned long)(LAUNCH_H_S[cfg.launchH] / 3600), netr->nLaunch,
+             (unsigned long)netr->perKind[NET_Q_TAWHIRI], netr->tawhiriDenied, cfg.shLive, WS_STATE_NAME[netr->wsState],
+             (unsigned long)netr->wsMsgs, netr->wsMsgs ? (long)((millis() - netr->predMs) / 1000) : -1L,
+             (unsigned long)netr->wsFails,
+             (unsigned long)(LAUNCH_H_S[cfg.launchH] / 3600), netr->nLaunch,
              cfg.shLog, (unsigned long)shLogLines, RADIUS_KM[cfg.nearR], RADIUS_KM[cfg.landR]);
     InputStats is;
     input_stats(&is);
@@ -6004,6 +3244,9 @@ static void statusText(Print &o)
              (unsigned long)pushLastUs, (unsigned long)pushMaxUs,
              (unsigned long)(millis() - pushLastMs));
     o.printf("STATUS lastrun %s\n", lastRunNote[0] ? lastRunNote : "clean");
+    o.printf("STATUS cfgbak file=%d written_s=%ld ver_prev=%s asked=%d nvs_had=%d backup=%d unlisted=%s\n",
+             sdOk && SD.exists(settingsPath), cfgBakWrittenMs ? (long)((millis() - cfgBakWrittenMs) / 1000) : -1L,
+             verPrev[0] ? verPrev : "-", verPending, nvsHadSettings, backupHave(), cfgUnlisted[0] ? cfgUnlisted : "-");
     o.printf("STATUS mem heap=%u heap_min=%u heap_block=%u psram=%u stack_free=%u/%u/%u uptime=%lus message=%s\n",
              (unsigned)ESP.getFreeHeap(), (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), (unsigned)ESP.getFreePsram(),
@@ -6040,7 +3283,7 @@ static void conShot()
 }
 
 // An injected key or touch (debug console, web): handled at once, then one redraw.
-static void inputNow()
+void inputNow()
 {
     pollKeys();
     drawUi();
@@ -6048,14 +3291,14 @@ static void inputNow()
 }
 
 // Same path as the keyboard: queued, handled by pollKeys, then one redraw.
-static void conKey(char k)
+void conKey(char k)
 {
     injectKey(k);
     inputNow();
 }
 
 // "enter", "bksp", "esc", "space", "tab", or a byte value: "0x1b", "27".
-static int keyByName(const char *n)
+int keyByName(const char *n)
 {
     if (!strcmp(n, "enter")) return '\r';
     if (!strcmp(n, "bksp")) return 0x08;
@@ -6117,7 +3360,7 @@ static void pollConsole()
 static const char *followIdAny();
 
 // The sonde SondeHub is asked about: never a bench simulator (no requests for fake serials).
-static const char *followId()
+const char *followId()
 {
     const char *id = followIdAny();
     return sh_serial_blocked(id) ? "" : id;
@@ -6154,7 +3397,7 @@ static void loadShPred()
 }
 
 // The prediction to use for the followed sonde: live from SondeHub, else the saved one; null if none.
-static const ShPrediction *shPred()
+const ShPrediction *shPred()
 {
     const char *id = followId();
     if (!id[0]) return nullptr;
@@ -6165,7 +3408,7 @@ static const ShPrediction *shPred()
 
 static uint32_t nowUnix();
 
-static bool shPredOk()
+bool shPredOk()
 {
     const ShPrediction *p = shPred();
     if (!p) return false;
@@ -6176,17 +3419,28 @@ static bool shPredOk()
 }
 
 // Landing point to navigate to: the T-Deck's own prediction first, else SondeHub's.
-static double predGround() { return myFixOk() ? nmea.fix.altM + nmea.fix.geoidSepM : 0.0; }
+// Ground level, ellipsoidal like the sonde's altitude: the terrain at the landing point (Open-Meteo, asked with the
+// model's winds, plus the geoid separation of the own fix), else the own altitude, else sea level.
+static double predGround()
+{
+    double sep = myFixOk() ? nmea.fix.geoidSepM : 0.0;
+    if (cfg.predWinds != NET_WINDS_SONDE && netr && netr->haveDem && pred.ok && pred.model &&
+        geo_distance_m(netr->demLat, netr->demLon, pred.lat, pred.lon) < 3000.0)
+        return netr->demM + sep;
+    return myFixOk() ? nmea.fix.altM + nmea.fix.geoidSepM : 0.0;
+}
 
 // Own prediction when it can be trusted (pred_prefer_own), else SondeHub's, else the own one anyway.
 // Landing point to steer to. Above 2500 m from the ground a fresh point of the prediction server (when
 // built in) wins, as it knows the low winds; below, the T-Deck's own (pred_prefer_own), then the server's,
-// then SondeHub's. The n key can pin the server's point.
+// then SondeHub's. The n key can pin the server's point. Setting "Prediction winds": with the weather model below
+// the sonde the own point always wins (20/12/2026, 16 flights: 0.55 km median error against 3.2 km without it);
+// "SondeHub" puts SondeHub's point before the own one.
 
 static uint32_t loopSeq = 0; // loop passes: bestPred keeps its answer within one pass
 static bool bestPredCalc(double *lat, double *lon, int *etaS, bool *fromSh);
 
-static bool bestPred(double *lat, double *lon, int *etaS, bool *fromSh)
+bool bestPred(double *lat, double *lon, int *etaS, bool *fromSh)
 {
     static struct {
         uint32_t seq, trackMs, net, srv;
@@ -6217,22 +3471,24 @@ static bool bestPredCalc(double *lat, double *lon, int *etaS, bool *fromSh)
 {
     const ShPrediction *sp = shPred();
     bool shOk = shPredOk() && !sp->landed;
-    bool own = pred.ok && !track.manual;
     bool srvOk = psPredOk();
+    // from internet positions: only when neither SondeHub nor the prediction server has a point
+    bool own = pred.ok && !track.manual && !(track.fromNet && (!cfg.netPred || shOk || srvOk));
     *fromSh = false;
     predSrc = PSRC_NONE;
     if (srvOk && (navSrv || track.alt - predGround() >= PRED_OWN_BELOW_M)) {
         predSrc = PSRC_SRV;
         return srvPoint(lat, lon, etaS);
     }
-    if (own && (!shOk || pred_prefer_own(pred.coveragePct, track.alt - predGround()))) {
+    bool shFirst = shOk && cfg.predWinds == NET_WINDS_SH;
+    if (own && !shFirst && (pred.model || !shOk || pred_prefer_own(pred.coveragePct, track.alt - predGround()))) {
         *lat = pred.lat;
         *lon = pred.lon;
         *etaS = (int)pred.timeS;
-        predSrc = PSRC_OWN;
+        predSrc = pred.model ? PSRC_MODEL : PSRC_OWN;
         return true;
     }
-    if (srvOk) {
+    if (srvOk && !shFirst) {
         predSrc = PSRC_SRV;
         return srvPoint(lat, lon, etaS);
     }
@@ -6259,7 +3515,7 @@ static const char *psFollowId()
 }
 
 // The server's point is used for the sonde followed, while fresh (2 min).
-static bool psPredOk()
+bool psPredOk()
 {
     if (!cfg.psOn || !psHave || !psRes.pred.ok || !psRes.predMs || track.manual) return false;
     if (millis() - psRes.predMs > 120000UL) return false;
@@ -6267,7 +3523,7 @@ static bool psPredOk()
     return id && id[0] && !strcmp(id, psRes.pred.serial);
 }
 
-static bool srvPoint(double *lat, double *lon, int *etaS)
+bool srvPoint(double *lat, double *lon, int *etaS)
 {
     *lat = psRes.pred.lat;
     *lon = psRes.pred.lon;
@@ -6311,13 +3567,13 @@ static void predServerPoll()
 }
 #else
 static bool psActive() { return false; }
-static bool psPredOk() { return false; }
-static bool srvPoint(double *, double *, int *) { return false; }
+bool psPredOk() { return false; }
+bool srvPoint(double *, double *, int *) { return false; }
 static void predServerPoll() {}
 #endif
 
 // Short label of the chosen landing point: LAND (own), SH LAND, or the server's tag.
-static const char *predLabel()
+const char *predLabel()
 {
 #if PRED_SERVER
     static char b[16];
@@ -6336,10 +3592,8 @@ static const ShSonde *netFind(const char *serial)
     return nullptr;
 }
 
-static void trackPointAdd(double lat, double lon);
-
 // Internet position of the followed sonde becomes the target while the radio does not hear it.
-static void applyNet()
+void applyNet()
 {
     const char *id = followId();
     const ShSonde *s = id[0] ? netFind(id) : nullptr;
@@ -6369,6 +3623,8 @@ static void applyNet()
     track.manual = track.restored = false;
     track.fromNet = true;
     track.unixT = s->time;
+    if (cfg.netPred && age < 300) updatePrediction(0.5f); // used only when SondeHub has no point (bestPredCalc)
+    else pred.ok = false;
     trackPointAdd(track.lat, track.lon);
 }
 
@@ -6376,10 +3632,13 @@ static void applyNet()
 // as they follow the T-Deck's own SondeHub page (same limits: fast list only while a Near list is open,
 // launches only while a Launches tab is open).
 #define WEB_SH_KEEP_MS 90000UL
-static uint32_t webNearMs, webLandedMs, webLaunchMs, webSumMs;
-static int webLandedIdx = 2;
-static char webSummary[12] = "";
+uint32_t webNearMs, webLandedMs, webLaunchMs, webSumMs;
+int webLandedIdx = 2;
+char webSummary[12] = "";
 static bool webWants(uint32_t ms) { return ms && millis() - ms < WEB_SH_KEEP_MS; }
+
+// SondeHub lists are asked around a position: GPS, the saved one, else the sonde. None: nothing is asked.
+bool netHaveCentre() { return myFixOk() || myPosSaved || track.have; }
 
 static void netAppPoll()
 {
@@ -6414,6 +3673,11 @@ static void netAppPoll()
     r.launches = (onPage && shTab == 2) || webLaunch;
     r.launchGen = launchGen;
     r.launchHorizonS = LAUNCH_H_S[cfg.launchH];
+    r.shLive = cfg.shLive;
+    r.predWinds = cfg.predWinds;
+    r.havePredPt = pred.ok && pred.model && !track.manual;
+    r.predLat = pred.lat;
+    r.predLon = pred.lon;
     r.nearRadiusM = RADIUS_KM[cfg.nearR] * 1000L;
     r.landedRadiusM = RADIUS_KM[cfg.landR] * 1000L;
     // The followed sonde standing still on SondeHub (landed, or nobody hears it): no fast list, no predictions.
@@ -6429,7 +3693,11 @@ static void netAppPoll()
         r.followLat = track.lat;
         r.followLon = track.lon;
     }
-    r.followStale = followStale = r.follow[0] && sh_follow_stale(&fw, r.follow, fs, netr->sondesMs != 0, millis(), nowUnix());
+    // Heard by the radio in the last minute: never stale, listed on SondeHub or not (model winds, live predictions).
+    bool radioHears = r.follow[0] && track.have && !track.fromNet && !track.manual && !strcmp(track.id, r.follow) &&
+                      millis() - track.ms < 60000;
+    bool shStale = r.follow[0] && sh_follow_stale(&fw, r.follow, fs, netr->sondesMs != 0, millis(), nowUnix());
+    r.followStale = followStale = shStale && !radioHears;
     // Near list on screen, or following a sonde the radio does not hear now (its position comes from SondeHub).
     r.sondesFast = (onPage && shTab == 0) || webWants(webNearMs) ||
                    (r.follow[0] && !r.followStale && (!haveLast || millis() - lastOkMs > 60000));
@@ -6444,466 +3712,6 @@ static void netAppPoll()
             saveShPred(p);
         applyNet();
     }
-}
-
-// ---- SondeHub page: four tabs (Near, Landed, Launches, Search) and a details view ----
-// Everything here is read from SondeHub over the internet; nothing is written there.
-
-
-static bool nearRefOk = false; // false: no own position and no sonde, distances are not shown
-
-// Reference point of the SondeHub lists: my GPS, else my saved position, else the sonde. False: none.
-static bool refPoint(double *lat, double *lon)
-{
-    bool me = myFixOk();
-    *lat = me ? nmea.fix.lat : myPosSaved ? myLat : track.lat;
-    *lon = me ? nmea.fix.lon : myPosSaved ? myLon : track.lon;
-    return me || myPosSaved || track.have;
-}
-
-static void nearRef() { nearRefOk = refPoint(&nearRefLat, &nearRefLon); }
-
-// A flight counts as over when its last frame is older than 20 minutes, or it is low and not moving
-// up or down any more.
-static bool shLanded(const ShSonde &s, long now)
-{
-    if (now && s.time && now - (long)s.time > 1200) return true;
-    return s.alt < 3000 && s.velV > -2.0f && s.velV < 2.0f;
-}
-
-// Rows of the current tab, in nearOrder[] (indices into the tab's array), nearest first.
-static void nearSort()
-{
-    nearRef();
-    long now = netTimeOk() ? (long)time(nullptr) : 0;
-    nearCount = 0;
-    if (shTab == 0) {
-        for (int i = 0; i < netr->nSondes; i++) nearOrder[nearCount++] = i;
-    } else if (shTab == 1) {
-        for (int i = 0; i < netr->nLanded; i++)
-            if (shLanded(netr->landed[i], now)) nearOrder[nearCount++] = i;
-    } else if (shTab == 2) {
-        for (int i = 0; i < netr->nLaunch; i++) nearOrder[nearCount++] = i; // already in time order
-        return;
-    } else {
-        return;
-    }
-    // Each distance once (this runs at every redraw of the page), then an insertion sort on them.
-    const ShSonde *arr = shTab == 0 ? netr->sondes : netr->landed;
-    static float dist[NET_MAX_LANDED + NET_MAX_LAUNCH];
-    for (int k = 0; k < nearCount; k++)
-        dist[k] = (float)geo_distance_m(nearRefLat, nearRefLon, arr[nearOrder[k]].lat, arr[nearOrder[k]].lon);
-    for (int i = 1; i < nearCount; i++)
-        for (int j = i; j > 0 && dist[j] < dist[j - 1]; j--) {
-            int t = nearOrder[j];
-            nearOrder[j] = nearOrder[j - 1];
-            nearOrder[j - 1] = t;
-            float u = dist[j];
-            dist[j] = dist[j - 1];
-            dist[j - 1] = u;
-        }
-}
-
-static void tuneTo(float mhz, char *m, size_t n, const char *what)
-{
-    if (mhz >= 400.0f && mhz <= 406.0f && fabs(mhz - cfg.freq) > 0.0005) {
-        setFreq(mhz);
-        snprintf(m, n, "%s, tuned %.3f", what, mhz);
-    } else {
-        snprintf(m, n, "%s", what);
-    }
-}
-
-// A fixed point (predicted landing) becomes the hunting target, like a typed one.
-static void targetPoint(double lat, double lon, const char *serial)
-{
-    manualTrack(lat, lon);
-    snprintf(track.id, sizeof(track.id), "%.15s", serial ? serial : "");
-    followSerial[0] = 0;
-    nTrk = 0, trkGen++;
-    saveLastPos();
-}
-
-// Follow a sonde of the Near list: SondeHub positions when the radio does not hear it, tuned to its frequency.
-static void followSonde(const ShSonde &s)
-{
-    snprintf(followSerial, sizeof(followSerial), "%s", s.serial);
-    track.manual = false;
-    uint8_t t = sonde_type_from_sondehub(s.type);
-    bool typeChanged = cfg.stype == ST_AUTO && t != ST_AUTO && t != rxType;
-    if (typeChanged) rxType = t;
-    char m[48], w[32];
-    snprintf(w, sizeof(w), "following %s", s.serial);
-    auto f0 = cfg.freq;
-    tuneTo(s.freqMhz, m, sizeof(m), w);
-    if (typeChanged && cfg.freq == f0) applyRadio(); // no retune: the radio must still switch decoder
-    applyNet();
-    setMsg(m);
-}
-
-static void unfollowSonde()
-{
-    if (!followSerial[0]) return setMsg("no sonde picked to follow");
-    setMsgf("not following %s any more", followSerial);
-    followSerial[0] = 0;
-}
-
-// Predicted landing of a summary (or its last position) as the target.
-static void targetSummary(const ShSummary &s)
-{
-    if (s.havePredLand) targetPoint(s.landLat, s.landLon, s.serial);
-    else targetPoint(s.lastLat, s.lastLon, s.serial);
-    char m[48], w[40];
-    snprintf(w, sizeof(w), "target: %s %s", s.serial, s.havePredLand ? "landing" : "last pos");
-    tuneTo(s.freqMhz, m, sizeof(m), w);
-    setMsg(m);
-}
-
-// Launch with that time in the current list, -1 when it is no longer there.
-static int launchIndex(uint32_t t)
-{
-    for (int i = 0; i < netr->nLaunch; i++)
-        if (netr->launch[i].time == t) return i;
-    return -1;
-}
-
-static void targetLaunch(int i)
-{
-    if (i < 0 || i >= netr->nLaunch) return setMsg("launch no longer in the list");
-    const NetLaunch &l = netr->launch[i];
-    if (!l.pred.ok) return setMsg("no prediction for this launch");
-    char m[48];
-    targetPoint(l.pred.landLat, l.pred.landLon, "LAUNCH");
-    tuneTo(netr->sites[l.site].freqMhz, m, sizeof(m), "target: predicted landing");
-    setMsg(m);
-}
-
-// Click on a row: Near follows the sonde live (again: stops following); Landed and Launches open the details.
-static void nearPick(int i)
-{
-    if (i < 0 || i >= nearCount) return;
-    nearFocus = i;
-    if (shTab == 0) {
-        const ShSonde &s = netr->sondes[nearOrder[i]];
-        if (!strcmp(followSerial, s.serial)) unfollowSonde(); // the followed one again: stop following
-        else followSonde(s);
-    } else if (shTab == 1) {
-        snprintf(detailSerial, sizeof(detailSerial), "%s", netr->landed[nearOrder[i]].serial);
-        shDetail = 1;
-    } else if (shTab == 2) {
-        detailLaunchT = netr->launch[nearOrder[i]].time;
-        shDetail = 2;
-    }
-}
-
-// Search tab: the box to click or tap for typing a serial.
-#define SEARCH_BOX_X 12
-#define SEARCH_BOX_Y 80
-#define SEARCH_BOX_W 296
-#define SEARCH_BOX_H 26
-
-// The serial being typed in the Search tab is shown in its box, not in the status bar.
-static bool searchInBox() { return textEditing && editKind == 5 && screen == SCR_NEARBY && shTab == 3 && !shDetail; }
-
-static void nearStartSearch()
-{
-    startEdit(5);
-}
-
-static void nearSetTab(int t)
-{
-    if (t == shTab && t == 1) landedIdx = (landedIdx + 1) % 4; // Landed again: next period
-    shTab = t;
-    nearFocus = 0;
-    shDetail = 0;
-    if (t == 2) launchGen++;
-}
-
-// Click inside the details: make the predicted landing (or the last position) the target.
-static void nearDetailAction()
-{
-    if (shDetail == 1) {
-        const ShSummary &s = netr->summary;
-        if (!s.ok || strcmp(netr->summaryFor, detailSerial)) return setMsg("no data for this serial yet");
-        targetSummary(s);
-    } else if (shDetail == 2) {
-        targetLaunch(launchIndex(detailLaunchT));
-    }
-}
-
-// Keys on the SondeHub page; true when used.
-static bool nearKey(char k)
-{
-    if (k >= '1' && k <= '4') {
-        nearSetTab(k - '1');
-        return true;
-    }
-    if (k == '\r') {
-        if (shDetail) nearDetailAction();
-        else if (shTab == 3) nearStartSearch();
-        else nearPick(nearFocus);
-        return true;
-    }
-    return false;
-}
-
-static void nearInput(const InputEvent &e)
-{
-    if (e.type == IN_TAP || e.type == IN_LONG) {
-        if (tabHit(e.y)) return nearSetTab(e.x / 80);
-        if (shDetail) return nearDetailAction();
-        if (shTab == 3) {
-            if (e.y >= SEARCH_BOX_Y - 6 && e.y < SEARCH_BOX_Y + SEARCH_BOX_H + 6) nearStartSearch();
-            return;
-        }
-        int top = listTop(nearFocus, NEAR_ROWS);
-        if (e.y >= NEAR_Y0 - 1 && e.y < NEAR_Y0 - 1 + NEAR_ROWS * NEAR_ROW_H)
-            nearPick(top + (e.y - NEAR_Y0 + 1) / NEAR_ROW_H);
-        return;
-    }
-    if (e.type == IN_LEFT || e.type == IN_RIGHT) {
-        if (shDetail) return;
-        return nearSetTab((shTab + (e.type == IN_RIGHT ? 1 : 3)) % 4);
-    }
-    if (e.type == IN_SELECT) {
-        if (shDetail) return nearDetailAction();
-        if (shTab == 3) return nearStartSearch();
-        return nearPick(nearFocus);
-    }
-    if (shDetail) return;
-    nearFocus += e.type == IN_DOWN ? 1 : -1;
-    if (nearFocus >= nearCount) nearFocus = nearCount - 1;
-    if (nearFocus < 0) nearFocus = 0;
-}
-
-// Back on the SondeHub page closes the details first.
-static bool nearBack()
-{
-    if (screen != SCR_NEARBY || !shDetail) return false;
-    shDetail = 0;
-    return true;
-}
-
-// "Wed 18 14:00" in local time.
-static void localDayTime(uint32_t t, char *b, size_t n)
-{
-    static const char *const D[7] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
-    uint32_t l = t + localOffsetS(t), s = l % 86400;
-    int y, m, d;
-    tu_civil_from_days((int32_t)(l / 86400), &y, &m, &d);
-    snprintf(b, n, "%s %02d %02lu:%02lu", D[tu_weekday(l)], d, (unsigned long)(s / 3600), (unsigned long)(s / 60 % 60));
-}
-
-static void ageShort(long age, char *b, size_t n)
-{
-    if (age < 0) snprintf(b, n, "?");
-    else if (age < 120) snprintf(b, n, "%lds", age);
-    else if (age < 7200) snprintf(b, n, "%ldm", age / 60);
-    else if (age < 3 * 86400) snprintf(b, n, "%ldh", age / 3600);
-    else snprintf(b, n, "%ldd", age / 86400);
-}
-
-static void distDir(double lat, double lon, char *b, size_t n)
-{
-    if (!nearRefOk) {
-        snprintf(b, n, "-");
-        return;
-    }
-    double d = geo_distance_m(nearRefLat, nearRefLon, lat, lon) / 1000.0;
-    snprintf(b, n, d < 10 ? "%.1fkm %s" : "%.0fkm %s", d, geo_cardinal(geo_bearing_deg(nearRefLat, nearRefLon, lat, lon)));
-}
-
-static void drawNearDetail()
-{
-    char b[80], dd[24], t1[24];
-    int y = 46;
-    auto line = [&](uint16_t c, const char *s) {
-        char t[80];
-        snprintf(t, sizeof(t), "%s", s);
-        fitText(t, 2, 296); // long site names stay in the card
-        cardText(12, y, 296, 2, c, t);
-        y += 18;
-    };
-    // The hint first: the early returns below (waiting, not found) keep it.
-    bottomLine(shDetail == 1 ? "click/Enter: target + tune" : "click/Enter: landing as target", UI_LABEL);
-    if (shDetail == 1) {
-        const ShSummary &s = netr->summary;
-        bool have = !strcmp(netr->summaryFor, detailSerial);
-        snprintf(b, sizeof(b), "%s  %s", detailSerial, have && s.type[0] ? s.type : "");
-        line(UI_ACCENT, b);
-        if (!have) return line(UI_LINE, "asking SondeHub...");
-        if (!s.ok) return line(UI_WARN, "not found on SondeHub");
-        if (s.haveLaunch) {
-            localDayTime(s.launchTime, t1, sizeof(t1));
-            snprintf(b, sizeof(b), "launch %s  site %s", t1, s.site[0] ? s.site : "?");
-            line(UI_TEXT, b);
-        }
-        if (s.haveBurst) {
-            snprintf(b, sizeof(b), "highest %.0f m", s.burstAlt);
-            line(UI_TEXT, b);
-        }
-        if (s.haveLast) {
-            long now = netTimeOk() ? (long)time(nullptr) : 0;
-            char ag[8];
-            ageShort(now && s.lastTime ? now - (long)s.lastTime : -1, ag, sizeof(ag));
-            distDir(s.lastLat, s.lastLon, dd, sizeof(dd));
-            snprintf(b, sizeof(b), "last %.0f m %+.1f m/s, %s ago", s.lastAlt, s.lastVelV, ag);
-            line(UI_TEXT, b);
-            snprintf(b, sizeof(b), "  %.5f %.5f  %s", s.lastLat, s.lastLon, dd);
-            line(UI_POS, b);
-        }
-        if (s.havePredLand) {
-            distDir(s.landLat, s.landLon, dd, sizeof(dd));
-            snprintf(b, sizeof(b), "landing %.5f %.5f  %s", s.landLat, s.landLon, dd);
-            line(UI_PRED, b);
-        }
-        snprintf(b, sizeof(b), "%s   %.3f MHz", s.recovered ? "RECOVERED (reported)" : "not reported recovered", s.freqMhz);
-        line(s.recovered ? UI_WARN : UI_LABEL, b);
-    } else {
-        int li = launchIndex(detailLaunchT);
-        if (li < 0) return; // gone from the list meanwhile
-        const NetLaunch &l = netr->launch[li];
-        const ShSite &st = netr->sites[l.site];
-        line(UI_ACCENT, st.name);
-        localDayTime(l.time, t1, sizeof(t1));
-        snprintf(b, sizeof(b), "launch %s   %.0f km from you", t1, st.distKm);
-        line(UI_TEXT, b);
-        snprintf(b, sizeof(b), "burst %.0f m  up %.1f  down %.1f m/s", st.burst, st.ascent, st.descent);
-        line(UI_LABEL, b);
-        if (st.freqMhz > 0) {
-            snprintf(b, sizeof(b), "frequency %.3f MHz", st.freqMhz);
-            line(UI_TEXT, b);
-        }
-        if (!l.tried) return line(UI_LINE, "prediction: waiting...");
-        if (!l.pred.ok) return line(UI_WARN, "no prediction (beyond the weather data?)");
-        distDir(l.pred.landLat, l.pred.landLon, dd, sizeof(dd));
-        snprintf(b, sizeof(b), "landing %.4f %.4f  %s", l.pred.landLat, l.pred.landLon, dd);
-        line(UI_PRED, b);
-        localDayTime(l.pred.landTime, t1, sizeof(t1));
-        snprintf(b, sizeof(b), "at about %s", t1);
-        line(UI_TEXT, b);
-    }
-}
-
-static void drawNearby()
-{
-    static const char *const TAB[4] = {"Near", "Landed", "Launches", "Search"};
-    char b[80];
-    drawStatusBar();
-    nearSort();
-    if (nearFocus >= nearCount) nearFocus = nearCount ? nearCount - 1 : 0;
-    // Tabs.
-    for (int t = 0; t < 4; t++) {
-        if (t == 1) snprintf(b, sizeof(b), "Landed %s", LANDED_PERIOD_NAME[landedIdx]);
-        else snprintf(b, sizeof(b), "%s", TAB[t]);
-        drawTab(t, b, t == shTab);
-    }
-    cardFrame(4, 42, 312, 172);
-    if (!cfg.net) {
-        cardText(12, 60, 296, 2, UI_LINE, "Internet is off: settings, tab Network.");
-        cardText(12, 80, 296, 2, UI_LINE, "Use the phone hotspot as Wi-Fi (same tab).");
-        return bottomLine("SondeHub is only read, never written", UI_LABEL);
-    }
-    if (shDetail) return drawNearDetail();
-    long now = netTimeOk() ? (long)time(nullptr) : 0;
-    if (shTab == 3) {
-        // The field opens only when asked: opening the tab never traps the keys in typing.
-        cardText(12, 54, 296, 2, UI_TEXT, "Search a sonde by its serial number.");
-        bool typing = searchInBox();
-        gfx.fillRoundRect(SEARCH_BOX_X, SEARCH_BOX_Y, SEARCH_BOX_W, SEARCH_BOX_H, 4, UI_BG);
-        gfx.drawRoundRect(SEARCH_BOX_X, SEARCH_BOX_Y, SEARCH_BOX_W, SEARCH_BOX_H, 4, typing ? UI_ACCENT : UI_LINE);
-        if (typing) gfx.drawRoundRect(SEARCH_BOX_X + 1, SEARCH_BOX_Y + 1, SEARCH_BOX_W - 2, SEARCH_BOX_H - 2, 3, UI_ACCENT);
-        gfx.setViewport(SEARCH_BOX_X + 8, SEARCH_BOX_Y + 5, SEARCH_BOX_W - 16, 16);
-        gfx.setTextDatum(TL_DATUM);
-        gfx.setTextPadding(0);
-        if (typing) {
-            char t[40];
-            snprintf(t, sizeof(t), "%s%s", textInput.c_str(), (millis() / 500) % 2 ? "_" : " ");
-            gfx.setTextColor(UI_TEXT, UI_BG);
-            gfx.drawString(t, 0, 0, 2);
-        } else {
-            gfx.setTextColor(UI_LINE, UI_BG);
-            gfx.drawString("serial, e.g. X1422184", 0, 0, 2);
-        }
-        gfx.resetViewport();
-        if (typing) {
-            cardText(12, 118, 296, 2, UI_LABEL, "Enter: search   Esc: cancel");
-            return bottomLine("type the serial number", UI_LABEL);
-        }
-        cardText(12, 118, 296, 2, UI_LABEL, "Click or tap the box to type the serial,");
-        cardText(12, 136, 296, 2, UI_LABEL, "then Enter.");
-        return bottomLine("click: type a serial", UI_LABEL);
-    }
-    uint32_t got = shTab == 0 ? netr->sondesMs : shTab == 1 ? (netr->landedLast == LANDED_PERIOD_S[landedIdx] ? netr->landedMs : 0)
-                                                          : (netr->nSites || netr->nLaunch ? 1 : 0);
-    if (!got) cardText(12, 60, 296, 2, UI_LINE, netTimeOk() ? "asking SondeHub..." : "waiting for internet...");
-    else if (!nearCount) {
-        char e[48];
-        if (shTab == 2) snprintf(e, sizeof(e), "no launch sites within 400 km");
-        else if (shTab == 0) snprintf(e, sizeof(e), "no sondes within %u km in the last 3 h", RADIUS_KM[cfg.nearR]);
-        else snprintf(e, sizeof(e), "none within %u km in this period", RADIUS_KM[cfg.landR]);
-        cardText(12, 60, 296, 2, UI_LINE, e);
-    }
-    int top = listTop(nearFocus, NEAR_ROWS);
-    const char *fid = followId();
-    static uint32_t launchListMs = 0; // long site names scroll from the moment the tab is opened
-    static uint8_t lastTab = 0xFF;
-    if (shTab != lastTab) {
-        lastTab = shTab;
-        launchListMs = millis();
-    }
-    for (int r = 0; r < NEAR_ROWS && top + r < nearCount; r++) {
-        int i = top + r, y = NEAR_Y0 + r * NEAR_ROW_H;
-        bool sel = i == nearFocus;
-        uint16_t bg = sel ? UI_LINE : UI_PANEL, col = UI_TEXT;
-        if (sel) rowHighlight(y, NEAR_ROW_H);
-        char dd[24], ag[8];
-        // Columns at fixed places: the font is proportional, padding with spaces does not line them up.
-        auto col2 = [&](const char *t, int x, int w, bool right) {
-            char c[32];
-            snprintf(c, sizeof(c), "%s", t);
-            fitText(c, 2, w);
-            gfx.setTextDatum(right ? TR_DATUM : TL_DATUM);
-            gfx.drawString(c, right ? x + w : x, y, 2);
-            gfx.setTextDatum(TL_DATUM);
-        };
-        gfx.setTextPadding(0);
-        if (shTab == 2) {
-            const NetLaunch &l = netr->launch[nearOrder[i]];
-            char when[24];
-            localDayTime(l.time, when, sizeof(when));
-            if (l.pred.ok) distDir(l.pred.landLat, l.pred.landLon, dd, sizeof(dd));
-            else snprintf(dd, sizeof(dd), l.tried ? "no pred." : "...");
-            gfx.setTextColor(l.pred.ok ? UI_TEXT : UI_LABEL, bg);
-            col2(when, 10, 88, false);
-            // Site name without the country ("Trapani / Birgi (Italy)"): all the sites are near. A name still too
-            // long scrolls in its column.
-            char nm[sizeof(netr->sites[0].name)];
-            snprintf(nm, sizeof(nm), "%s", netr->sites[l.site].name);
-            char *par = strstr(nm, " (");
-            if (par && nm[strlen(nm) - 1] == ')') *par = 0;
-            drawScrolling(nm, 102, y, 110, 2, launchListMs);
-            col2(dd, 216, 92, true);
-        } else {
-            const ShSonde &s = (shTab == 0 ? netr->sondes : netr->landed)[nearOrder[i]];
-            distDir(s.lat, s.lon, dd, sizeof(dd));
-            ageShort(now && s.time ? now - (long)s.time : -1, ag, sizeof(ag));
-            col = !strcmp(s.serial, fid) ? UI_GOOD : shTab == 0 && s.velV < -1.5f ? UI_WARN : UI_TEXT;
-            gfx.setTextColor(col, bg);
-            char a[16], v[12];
-            snprintf(a, sizeof(a), "%.0fm", s.alt);
-            snprintf(v, sizeof(v), "%+.1f", s.velV);
-            col2(s.serial, 10, 74, false);
-            col2(dd, 86, 76, false);
-            col2(a, 164, 54, true);
-            col2(v, 222, 40, true);
-            col2(ag, 266, 42, true);
-        }
-    }
-    if (shTab == 0) snprintf(b, sizeof(b), "click: follow / stop   (last 3 h)");
-    else if (shTab == 1) snprintf(b, sizeof(b), "click: details   2 again: period");
-    else snprintf(b, sizeof(b), "next %s, sites within 400 km", LAUNCH_H_NAME[cfg.launchH]);
-    bottomLine(b, UI_LABEL);
 }
 
 // ---- Hunting apps: MySondy over Bluetooth, rdz JSON over Wi-Fi ----
@@ -6951,7 +3759,7 @@ static void mysondyFill(MySondyData &d)
     }
 }
 
-static void rdzFill(RdzSonde &s, RdzGps &g)
+void rdzFill(RdzSonde &s, RdzGps &g)
 {
     s = RdzSonde();
     s.valid = appReceiving();
@@ -7004,7 +3812,7 @@ static void appCommand(const MySondyCmd &c)
         }
     }
     uint8_t want = !c.hasType ? ST_AUTO : c.type == 1 ? ST_RS41 : c.type == 5 ? ST_DFM : c.type == 2 || c.type == 3 ? ST_M10 : 0xFF;
-    if (want == 0xFF) setMsg("app asked for a sonde type not decoded here");
+    if (want == 0xFF) setMsg("app: sonde type not supported");
     else if (want != ST_AUTO && cfg.stype != want) { // MySondy: 1 RS41, 2 M20, 3 M10, 5 DFM
         cfg.stype = want;
         applyRadio();
@@ -7039,7 +3847,7 @@ static void appsPoll()
     BleStatus bs;
     ble_status(&bs);
     bool linked = bs.subscribed || rdz_link_client();
-    if (linked && !appWasLinked) setMsg("app linked: keep SondeHub off in the app");
+    if (linked && !appWasLinked) setMsg("app linked: SondeHub off in the app");
     appWasLinked = linked;
 
     if (millis() - appLastLineMs < 1000) return;
@@ -7065,1374 +3873,6 @@ static void appsPoll()
     }
 }
 
-// ---- Wi-Fi debug server: same functions as the USB console, over HTTP ----
-// GET /status  /shot.bmp  /log  /key?k=<chars>  /key?name=enter|bksp|esc
-
-static WebServer web(80);
-static bool webRunning = false;
-
-static void webStatus()
-{
-    StreamString t;
-    statusText(t);
-    web.send(200, "text/plain", t);
-}
-
-// The ring copied once into a buffer in PSRAM and sent with its length (no String growing line by line).
-static void webLog()
-{
-    static char *t = nullptr;
-    if (!t) t = (char *)ps_malloc(LOG_RING_LINES * LOG_RING_LEN + 1);
-    if (!t || !logRing) return web.send(200, "text/plain", "");
-    size_t n = 0;
-    for (int i = 0; i < logRingCount; i++) {
-        const char *line = logRing + ((logRingNext - logRingCount + i + LOG_RING_LINES) % LOG_RING_LINES) * LOG_RING_LEN;
-        size_t l = strnlen(line, LOG_RING_LEN - 1);
-        memcpy(t + n, line, l);
-        n += l;
-        t[n++] = '\n';
-    }
-    t[n] = 0;
-    web.send_P(200, "text/plain", t, n);
-}
-
-// 16-bit BMP (RGB565 bitfields), rows bottom-up, straight from the canvas.
-// (The T-Deck panel cannot be read back: its data-out line is not wired, reads return white.)
-// Answers longer than a few KB go out in 2 KB pieces with the watchdog fed between them: on a slow Wi-Fi a
-// single write may wait up to 10 s per stalled retry, and a whole page or screenshot used to pass the 15 s
-// loop watchdog (restart "task-wdt during: web", 24/11/2026). A client that went away ends the answer.
-// WebServer::sendContent does not look at how much the socket took: on a busy Wi-Fi a write gave up after
-// its retries and the rest of the piece was lost, so /shot.bmp sometimes arrived cut (2 times in 11,
-// 25/11/2026). Here every byte is written or the connection is closed (the browser sees an error, not a
-// short file).
-static bool webWriteAll(const uint8_t *data, size_t len)
-{
-    WiFiClient c = web.client();
-    uint32_t t0 = millis();
-    while (len) {
-        esp_task_wdt_reset();
-        if (!c.connected()) return false;
-        size_t k = c.write(data, len);
-        data += k;
-        len -= k;
-        if (!k && millis() - t0 > 12000) {
-            logRemember("# web: write stalled, answer dropped");
-            c.stop();
-            return false;
-        }
-    }
-    esp_task_wdt_reset();
-    return true;
-}
-
-// One piece of an answer with a known length, or one chunk (chunked = true, CONTENT_LENGTH_UNKNOWN; the
-// last empty chunk still goes with web.sendContent("")).
-static bool webPiece(const char *data, size_t len, bool chunked = false)
-{
-    if (!len) return true;
-    if (chunked) {
-        char h[12];
-        int n = snprintf(h, sizeof(h), "%x\r\n", (unsigned)len);
-        if (!webWriteAll((const uint8_t *)h, n)) return false;
-    }
-    if (!webWriteAll((const uint8_t *)data, len)) return false;
-    return !chunked || webWriteAll((const uint8_t *)"\r\n", 2);
-}
-
-static void webSendBig(const char *type, const char *data, size_t len)
-{
-    web.setContentLength(len);
-    web.send(200, type, "");
-    for (size_t off = 0; off < len; off += 2048)
-        if (!webPiece(data + off, min((size_t)2048, len - off))) return;
-}
-
-static void webShot()
-{
-    const int w = gfx.width(), h = gfx.height();
-    const uint32_t rowBytes = w * 2, dataOfs = 14 + 40 + 12, fileSize = dataOfs + rowBytes * h;
-    uint8_t hdr[66] = {0};
-    auto le16 = [&](int o, uint16_t v) { hdr[o] = v & 0xFF; hdr[o + 1] = v >> 8; };
-    auto le32 = [&](int o, uint32_t v) { for (int i = 0; i < 4; i++) hdr[o + i] = (v >> (8 * i)) & 0xFF; };
-    hdr[0] = 'B';
-    hdr[1] = 'M';
-    le32(2, fileSize);
-    le32(10, dataOfs);
-    le32(14, 40);
-    le32(18, w);
-    le32(22, h);
-    le16(26, 1);
-    le16(28, 16);
-    le32(30, 3); // BI_BITFIELDS
-    le32(34, rowBytes * h);
-    le32(54, 0xF800);
-    le32(58, 0x07E0);
-    le32(62, 0x001F);
-    web.setContentLength(fileSize);
-    web.send(200, "image/bmp", "");
-    if (!webPiece((const char *)hdr, sizeof(hdr))) return;
-    static uint8_t line[320 * 2];
-    for (int y = h - 1; y >= 0; y--) {
-        for (int x = 0; x < w; x++) {
-            uint16_t v = gfx.readPixel(x, y);
-            line[2 * x] = v & 0xFF;
-            line[2 * x + 1] = v >> 8;
-        }
-        if (!webPiece((const char *)line, rowBytes)) return;
-    }
-}
-
-static void conKey(char k);
-
-// Trackball and touch from the PC: /key?name=up|down|left|right|select, /touch?x=&y=[&long=1]
-static bool webInputName(const String &n)
-{
-    static const char *const N[5] = {"up", "down", "left", "right", "select"};
-    static const InputType T[5] = {IN_UP, IN_DOWN, IN_LEFT, IN_RIGHT, IN_SELECT};
-    for (int i = 0; i < 5; i++) {
-        if (n == N[i]) {
-            input_inject({T[i], 0, 0});
-            inputNow();
-            return true;
-        }
-    }
-    return false;
-}
-
-static void webTouch()
-{
-    if (!web.hasArg("x") || !web.hasArg("y")) return web.send(400, "text/plain", "use /touch?x=..&y=..[&long=1]\n");
-    InputEvent e = {web.hasArg("long") ? IN_LONG : IN_TAP, (int16_t)web.arg("x").toInt(), (int16_t)web.arg("y").toInt()};
-    input_inject(e);
-    inputNow();
-    web.send(200, "text/plain", "OK\n");
-}
-
-static void webKey()
-{
-    if (web.hasArg("name") && webInputName(web.arg("name"))) return web.send(200, "text/plain", "OK\n");
-    if (web.hasArg("name") || web.hasArg("code")) {
-        int c = keyByName((web.hasArg("name") ? web.arg("name") : web.arg("code")).c_str());
-        if (c <= 0) return web.send(400, "text/plain", "name: enter, bksp, esc, space, tab; code: 1-255 or 0x01-0xff\n");
-        conKey((char)c);
-    } else if (web.hasArg("k")) {
-        String k = web.arg("k");
-        for (unsigned i = 0; i < k.length(); i++) conKey(k[i]);
-    } else {
-        return web.send(400, "text/plain", "use /key?k=<chars> or /key?name=enter\n");
-    }
-    web.send(200, "text/plain", "OK\n");
-}
-
-// Who may open a path: the Web interface setting (/ and /api), the Debug server setting, or either (SD files);
-// always with the password. Requests that change something (GATE_ACT) also need the X-TDeck header: the
-// T-Deck's pages and tools/tdeck_link.py send it, while a browser lets another site add it only after asking
-// the T-Deck (CORS preflight, never answered), so links and forms of other pages cannot act with the stored
-// password.
-enum { GATE_WEB = 1, GATE_DEBUG = 2, GATE_FILES = 3, GATE_ACT = 4 };
-static const char GATE_PASS[] = "password needed";
-
-static const char *gateDenied(uint8_t need)
-{
-    if (!((need & GATE_WEB) && cfg.webUi) && !((need & GATE_DEBUG) && cfg.dbgServer))
-        return (need & GATE_FILES) == GATE_DEBUG ? "debug server off" : "web interface off (settings, System tab)";
-    if (web.header("Sec-Fetch-Site") == "cross-site") return "requests from other sites refused";
-    if (!web.authenticate(DEBUG_USER, cfg.dbgPass)) return GATE_PASS;
-    if ((need & GATE_ACT) && !web.hasHeader("X-TDeck")) return "actions only from the T-Deck page";
-    return nullptr;
-}
-
-// SD files for the debug page: only absolute paths, no "..", never the map tiles (thousands of files).
-static bool sdPathOk(const String &p)
-{
-    String l = p; // the card ignores case: /MAPS is /maps
-    l.toLowerCase();
-    return p.length() && p[0] == '/' && p.indexOf("..") < 0 && p.indexOf("//") < 0 && !l.startsWith("/maps") &&
-           p.length() < 96;
-}
-
-// A name typed in the browser for a file on the card: no folders, no hidden files.
-static bool sdNameOk(const String &n)
-{
-    if (!n.length() || n.length() > 64 || n[0] == '.') return false;
-    for (char c : n) // no folders, no characters the card or a download header cannot take
-        if ((uint8_t)c < 0x20 || strchr("/\\\":*<>?|", c)) return false;
-    return true;
-}
-
-// /files?dir=/sonde -> one line per entry: name, tab, size in bytes ("-" for a folder).
-static void webFiles()
-{
-    String dir = web.hasArg("dir") ? web.arg("dir") : "/";
-    if (!sdOk) return web.send(503, "text/plain", "no SD card\n");
-    if (dir != "/" && !sdPathOk(dir)) return web.send(400, "text/plain", "bad folder\n");
-    File d = SD.open(dir);
-    if (!d || !d.isDirectory()) return web.send(404, "text/plain", "not a folder\n");
-    // Sent in chunks of about 1 KB as the folder is read: no growing String for a big folder.
-    web.setContentLength(CONTENT_LENGTH_UNKNOWN);
-    web.send(200, "text/plain", "");
-    static char buf[1024];
-    size_t k = 0;
-    int n = 0;
-    File f = d.openNextFile();
-    for (; f && n < 300; f = d.openNextFile(), n++) {
-        const char *nm = strrchr(f.name(), '/');
-        char line[100];
-        int w = f.isDirectory() ? snprintf(line, sizeof(line), "%s\t-\n", nm ? nm + 1 : f.name())
-                                : snprintf(line, sizeof(line), "%s\t%lu\n", nm ? nm + 1 : f.name(), (unsigned long)f.size());
-        f.close();
-        if (w <= 0 || w >= (int)sizeof(line)) continue; // a name too long for the page: skipped
-        if (k + w > sizeof(buf)) {
-            if (!webPiece(buf, k, true)) break;
-            k = 0;
-        }
-        memcpy(buf + k, line, w);
-        k += w;
-    }
-    if (f) { // more than 300 entries: the page says so
-        f.close();
-        const char *more = "\tmore\n";
-        if (k + strlen(more) > sizeof(buf)) {
-            webPiece(buf, k, true);
-            k = 0;
-        }
-        memcpy(buf + k, more, strlen(more));
-        k += strlen(more);
-    }
-    d.close();
-    if (k) webPiece(buf, k, true);
-    web.sendContent(""); // end of the chunks
-}
-
-// /upload?dir=/folder (POST, multipart): files from the browser onto the SD card, for example a firmware
-// to install from the Launcher. Written as <name>.part through a 16 KB buffer and renamed at the end, so a
-// broken upload never leaves a half file. Runs in the main loop like /dl: no frames are received meanwhile.
-static File upFile;
-static String upPath, upErr;
-static uint8_t *upBuf = nullptr;
-static size_t upN = 0;
-#define UP_BUF 16384
-
-static bool upFlush()
-{
-    bool ok = !upN || upFile.write(upBuf, upN) == upN;
-    upN = 0;
-    if (!ok) upErr = "SD card full or write error";
-    return ok;
-}
-
-static void webUploadData()
-{
-    HTTPUpload &u = web.upload();
-    esp_task_wdt_reset();
-    if (u.status == UPLOAD_FILE_START) {
-        if (upFile) { // a previous upload that broke without an end: drop its half file
-            upFile.close();
-            SD.remove(upPath + ".part");
-        }
-        upErr = "";
-        upPath = "";
-        upN = 0;
-        if (const char *e = gateDenied(GATE_FILES | GATE_ACT)) return (void)(upErr = e);
-        if (!sdOk) return (void)(upErr = "no SD card");
-        String dir = web.hasArg("dir") ? web.arg("dir") : "/";
-        String name = u.filename;
-        int cut = max(name.lastIndexOf('/'), name.lastIndexOf('\\'));
-        if (cut >= 0) name = name.substring(cut + 1);
-        if (!sdNameOk(name)) return (void)(upErr = "bad file name");
-        String path = (dir == "/" ? String("") : dir) + "/" + name;
-        if ((dir != "/" && !sdPathOk(dir)) || !sdPathOk(path)) return (void)(upErr = "this folder cannot be written");
-        if (!upBuf) upBuf = (uint8_t *)ps_malloc(UP_BUF);
-        if (!upBuf) return (void)(upErr = "no memory");
-        SD.remove(path + ".part");
-        upFile = SD.open(path + ".part", FILE_WRITE);
-        if (!upFile) return (void)(upErr = "cannot create the file (does the folder exist?)");
-        upPath = path;
-        crumb("web upload");
-    } else if (u.status == UPLOAD_FILE_WRITE) {
-        if (!upFile || upErr.length()) return;
-        const uint8_t *b = u.buf;
-        size_t n = u.currentSize;
-        while (n) {
-            size_t k = min(n, (size_t)UP_BUF - upN);
-            memcpy(upBuf + upN, b, k);
-            upN += k;
-            b += k;
-            n -= k;
-            if (upN == UP_BUF && !upFlush()) break;
-        }
-    } else if (u.status == UPLOAD_FILE_END) {
-        if (!upFile) return;
-        bool ok = !upErr.length() && upFlush();
-        upFile.close();
-        if (ok) {
-            if (SD.exists(upPath)) SD.remove(upPath);
-            ok = SD.rename(upPath + ".part", upPath);
-            if (!ok) upErr = "rename failed";
-        }
-        if (!ok) SD.remove(upPath + ".part");
-        else logLine(logPath, ("# web upload " + upPath + " " + String((unsigned long)u.totalSize)).c_str());
-    } else if (u.status == UPLOAD_FILE_ABORTED) {
-        if (upFile) {
-            upFile.close();
-            SD.remove(upPath + ".part");
-        }
-        upErr = "upload interrupted";
-    }
-}
-
-static void webUploadDone()
-{
-    if (upFile) { // the upload broke before its end
-        upFile.close();
-        SD.remove(upPath + ".part");
-        if (!upErr.length()) upErr = "upload interrupted";
-    }
-    if (!upErr.length() && !upPath.length()) upErr = "no file received";
-    if (upErr.length()) {
-        web.send(upErr == GATE_PASS ? 401 : 400, "text/plain", upErr + "\n");
-    } else {
-        const char *base = strrchr(upPath.c_str(), '/') + 1;
-        setMsgf("file saved: %.30s", base);
-        web.send(200, "text/plain", "OK\n");
-    }
-    upPath = "";
-    upErr = "";
-}
-
-// /rename?f=/folder/old&to=new (POST): a file or folder renamed inside its own folder.
-static void webRename()
-{
-    String f = web.arg("f"), to = web.arg("to");
-    to.trim();
-    if (!sdOk) return web.send(503, "text/plain", "no SD card\n");
-    if (!sdPathOk(f) || f == "/") return web.send(400, "text/plain", "this file cannot be renamed\n");
-    if (!sdNameOk(to)) return web.send(400, "text/plain", "bad name\n");
-    String dst = f.substring(0, f.lastIndexOf('/') + 1) + to;
-    if (!sdPathOk(dst)) return web.send(400, "text/plain", "bad name\n");
-    if (!SD.exists(f)) return web.send(404, "text/plain", "not found\n");
-    if (SD.exists(dst)) return web.send(409, "text/plain", "a file with that name already exists\n");
-    if (!SD.rename(f, dst)) return web.send(500, "text/plain", "rename failed\n");
-    logLine(logPath, ("# web rename " + f + " -> " + dst).c_str());
-    web.send(200, "text/plain", "OK\n");
-}
-
-// /delete?f=/folder/name (POST): a file, or an empty folder. The page asks first.
-static void webDelete()
-{
-    String f = web.arg("f");
-    if (!sdOk) return web.send(503, "text/plain", "no SD card\n");
-    if (!sdPathOk(f) || f == "/") return web.send(400, "text/plain", "this file cannot be deleted\n");
-    File h = SD.open(f);
-    if (!h) return web.send(404, "text/plain", "not found\n");
-    bool dir = h.isDirectory();
-    h.close();
-    if (!(dir ? SD.rmdir(f) : SD.remove(f)))
-        return web.send(409, "text/plain", dir ? "the folder is not empty\n" : "delete failed\n");
-    logLine(logPath, ("# web delete " + f).c_str());
-    web.send(200, "text/plain", "OK\n");
-}
-
-// /dl?f=/path -> the file as a download. Sent in 4 KB blocks from the main loop: no frames are
-// received meanwhile (the page says so).
-static void webDownload()
-{
-    String p = web.hasArg("f") ? web.arg("f") : "";
-    if (!sdOk) return web.send(503, "text/plain", "no SD card\n");
-    if (!sdPathOk(p)) return web.send(400, "text/plain", "bad path\n");
-    File f = SD.open(p, FILE_READ);
-    if (!f || f.isDirectory()) return web.send(404, "text/plain", "not found\n");
-    crumb("web download");
-    const char *base = strrchr(p.c_str(), '/') + 1;
-    web.sendHeader("Content-Disposition", String("attachment; filename=\"") + base + "\"");
-    web.setContentLength(f.size());
-    web.send(200, "application/octet-stream", "");
-    static uint8_t buf[4096];
-    WiFiClient cl = web.client();
-    // write() takes what the send buffer has room for: keep going with the rest (a full buffer used to end
-    // big downloads after a few KB), give up only after 10 s without progress.
-    bool ok = true;
-    while (ok && cl.connected()) {
-        int n = f.read(buf, sizeof(buf));
-        if (n <= 0) break;
-        uint32_t last = millis();
-        for (int off = 0; off < n && ok;) {
-            size_t w = cl.write(buf + off, n - off);
-            if (w) {
-                off += (int)w;
-                last = millis();
-            } else if (!cl.connected() || millis() - last > 10000) {
-                ok = false;
-            } else {
-                delay(2);
-            }
-            esp_task_wdt_reset();
-        }
-    }
-    f.close();
-}
-
-// File check from the PC: /sdhash?path=/maps/12/2214/1588.png -> size and FNV-1a hash (same as sdChecksum),
-// to compare a tile on the card with the copy on the PC.
-static uint32_t sdChecksum(const char *path, size_t *len);
-
-static void webSdHash()
-{
-    if (!web.hasArg("path")) return web.send(400, "text/plain", "use /sdhash?path=/maps/z/x/y.png\n");
-    String path = web.arg("path");
-    if (!sdOk) return web.send(503, "text/plain", "no SD card\n");
-    if (!path.startsWith("/") || path.indexOf("..") >= 0) return web.send(400, "text/plain", "bad path\n");
-    if (!SD.exists(path)) return web.send(404, "text/plain", "not found\n");
-    uint32_t t0 = millis();
-    size_t len = 0;
-    uint32_t h = sdChecksum(path.c_str(), &len);
-    char b[160]; // a long path and the SD clock must fit
-    snprintf(b, sizeof(b), "%s size=%u fnv=%08lx ms=%lu sdhz=%lu\n", path.c_str(), (unsigned)len, (unsigned long)h,
-             (unsigned long)(millis() - t0), (unsigned long)sdHz);
-    web.send(200, "text/plain", b);
-}
-
-// rdz_ttgo_sonde compatible /live.json for apps on the same Wi-Fi (served also without the debug server).
-static void rdzFill(RdzSonde &s, RdzGps &g);
-
-static void webLiveJson()
-{
-    if (cfg.apps < 2) return web.send(403, "text/plain", "hunting apps over Wi-Fi are off\n"); // it has my position
-    RdzSonde s;
-    RdzGps g;
-    rdzFill(s, g);
-    static char b[1024];
-    int n = rdz_live_json(b, sizeof(b), s, g);
-    web.send(200, "text/json", n > 0 ? b : "{}");
-}
-
-// Debug page: live screen plus the whole T-Deck keyboard (the text box sends any characters), /status and the log.
-// Files and restart are in the web interface at /.
-static const char WEB_ROOT[] = R"HTML(<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>
-<title>T-Deck SondeTracker debug</title><style>
-:root{--bg:#180c08;--panel:#312010;--line:#5a4431;--label:#a48d7b;--text:#fff;--dim:#e6d2cd;--accent:#ffca39}
-body{font:14px system-ui,sans-serif;background:var(--bg);color:var(--text);margin:8px}h3{margin:4px 0 8px;font-weight:normal}
-button{min-width:34px;height:32px;margin:2px;background:var(--line);color:var(--text);border:0;border-radius:6px;font-size:14px;cursor:pointer}
-nav button{min-width:96px;background:var(--panel);color:var(--label)}nav button.on{background:var(--line);color:var(--text)}button.w{min-width:64px}
-img{width:640px;max-width:100%;image-rendering:pixelated;border:2px solid var(--panel);border-radius:6px;cursor:crosshair;display:block}
-.row{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start}.box{background:var(--panel);border-radius:9px;padding:6px 10px}
-.box td{padding:1px 8px 1px 0}.box h4{margin:6px 0 4px;color:var(--label);font-weight:normal;text-transform:uppercase;font-size:12px;letter-spacing:.08em}.h{color:var(--dim);font-size:13px}
-pre{background:var(--panel);border-radius:9px;padding:8px;white-space:pre-wrap;font:12px monospace;max-height:70vh;overflow:auto}
-section{display:none}section.on{display:block}input.t{height:28px;width:220px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px}
-label input{vertical-align:middle}a{color:var(--accent)}td{padding:2px 14px 2px 0}</style>
-<h3>T-Deck SondeTracker v)HTML" FW_NAME R"HTML( <span class=h>debug</span> <a class=h href='/'>web interface</a></h3>
-<nav><button id=bs onclick="go('s')">Screen</button><button id=bt onclick="go('t')">Status</button><button id=bl onclick="go('l')">Log</button></nav>
-<section id=s><div class=row><div><img id=im>
-<p class=h>One click = one touch (shift+click = long press). The image updates about a second later: wait for it before the next click.</p>
-<p><input class=t id=tx placeholder='text, Enter sends'> <label><input type=checkbox id=au> auto refresh</label> <span id=ld class=h></span></p></div>
-<div class=box><h4>Trackball and keys</h4><div id=nv></div><h4>Function keys</h4><table id=fk></table></div></div></section>
-<section id=t><button class=w onclick="txt('t','/status')">refresh</button><pre id=tp></pre></section>
-<section id=l><button class=w onclick="txt('l','/log')">refresh</button><pre id=lp></pre></section>
-<script>
-const $=i=>document.getElementById(i),im=$('im');let cur='',busy=0,again=0;
-fetch('/api/theme').then(r=>r.json()).then(t=>{for(const k in t)document.documentElement.style.setProperty('--'+k,t[k])}).catch(()=>{});
-function go(s){cur=s;for(const x of 'stl'){$(x).className=x==s?'on':'';$('b'+x).className=x==s?'on':''}
-if(s=='s')shot();if(s=='t')txt('t','/status');if(s=='l')txt('l','/log')}
-function shot(){if(busy){again=1;return}busy=1;$('ld').textContent='updating...';im.src='/shot.bmp?'+Date.now()}
-im.onload=im.onerror=()=>{busy=0;$('ld').textContent='';if(again){again=0;shot()}else if(cur=='s'&&$('au').checked)setTimeout(shot,1500)};
-$('au').onchange=()=>{if($('au').checked)shot()};
-function txt(s,u){fetch(u).then(r=>r.text()).then(t=>$(s+'p').textContent=t)}
-const AC={method:'POST',headers:{'X-TDeck':'1'}};
-function send(q){fetch('/key?'+q,AC).then(shot)}
-function btn(l,q,w){const b=document.createElement('button');b.textContent=l;if(w)b.className='w';b.onclick=()=>send(q);return b}
-function line(a,w){const d=document.createElement('div');a.forEach(([l,q])=>d.append(btn(l,q,w)));$('nv').append(d)}
-line([['back','name=bksp'],['↑','name=up'],['home','k=h']],1);line([['←','name=left'],['click','name=select'],['→','name=right']],1);
-line([['enter','name=enter'],['↓','name=down'],['esc','name=esc']],1);line([...'12345678'].map(c=>[c,'k='+c]));
-const F=[['v','hunting pages'],['m','map'],['x','scan start / stop'],['f','type a frequency'],['j','presets list'],['p','next preset'],
-['a','save as preset'],['y','sonde type'],['t','manual target'],['n','compass: sonde / landing'],['i','map zoom in'],['o','map zoom out'],
-['c','map centre'],['g','map QR code'],['k','KML export'],['s','sound on / off'],['u','polarity'],['r','reset statistics']];
-for(let i=0;i<F.length;i+=2){const tr=$('fk').insertRow();for(const [c,d] of F.slice(i,i+2)){tr.insertCell().append(btn(c,'k='+c));tr.insertCell().textContent=d}}
-im.onclick=e=>{const r=im.getBoundingClientRect(),x=Math.round((e.clientX-r.left)*320/r.width),y=Math.round((e.clientY-r.top)*240/r.height);fetch('/touch?x='+x+'&y='+y+(e.shiftKey?'&long=1':''),AC).then(shot)};
-$('tx').onkeydown=e=>{if(e.key=='Enter'&&$('tx').value){send('k='+encodeURIComponent($('tx').value));$('tx').value=''}};
-go('s');
-</script>)HTML";
-
-// Web interface at /: Hunt, Map (Leaflet + OpenStreetMap in the browser), Radio, SondeHub, Signal, GPS, Info,
-// Settings, Files. The page is src/webui.html: tools/web_gz.py compresses it into WEB_UI_GZ at every build.
-
-
-// The page compressed (about 17 KB instead of 49), and not sent again while the browser has this version.
-static void webUiPage()
-{
-    if (web.header("If-None-Match") == WEB_UI_GZ_ETAG) return web.send(304, "text/html", "");
-    web.sendHeader("ETag", WEB_UI_GZ_ETAG);
-    web.sendHeader("Cache-Control", "no-cache");
-    web.sendHeader("Content-Encoding", "gzip");
-    webSendBig("text/html", (const char *)WEB_UI_GZ, sizeof(WEB_UI_GZ));
-}
-
-static void webRoot()
-{
-    webSendBig("text/html", WEB_ROOT, sizeof(WEB_ROOT) - 1);
-}
-
-// SondeHub's answer as one word for the status line ("-" when none).
-static const char *shReplyWord(const char *msg)
-{
-    static char w[160];
-    snprintf(w, sizeof(w), "%s", msg[0] ? msg : "-");
-    for (char *p = w; *p; p++)
-        if (*p == ' ') *p = '_';
-    return w;
-}
-
-// Last batch sent to SondeHub and its answer: samples for SondeHub's developers, and what they said.
-static void webUploadLast()
-{
-    String b, r;
-    int code = 0;
-    if (!uploader_last_upload(b, r, code)) return web.send(200, "text/plain", "nothing sent to SondeHub yet\n");
-    web.send(200, "text/plain", "target " + String(uploader_target()) + ", HTTP " + String(code) + "\nanswer:\n" + r +
-                                    "\nlast batch:\n" + b + "\n");
-}
-
-// Touch diagnosis: every address that answers, or that takes long to say no, then the touch probed again.
-// ?power=1 first switches the peripherals off and on (touch, keyboard, radio, GPS: a restart is advised after).
-static void webI2c()
-{
-    String out;
-    if (web.hasArg("power")) {
-        powerCyclePeripherals();
-        out += "peripherals switched off and on\n";
-    }
-    char b[64];
-    for (uint8_t a = 0x08; a < 0x78; a++) {
-        uint32_t t0 = micros();
-        Wire.beginTransmission(a);
-        uint8_t e = Wire.endTransmission();
-        uint32_t us = micros() - t0;
-        if (e == 0 || us > 3000) {
-            snprintf(b, sizeof(b), "0x%02x %s %lu us\n", a, e == 0 ? "answers" : "slow no", (unsigned long)us);
-            out += b;
-        }
-    }
-    uint32_t t0 = millis();
-    bool ok = input_probe_now();
-    InputStats is;
-    input_stats(&is);
-    snprintf(b, sizeof(b), "touch probe: %s addr=0x%02x %lu ms\n", ok ? "found" : "not found", is.touchAddr,
-             (unsigned long)(millis() - t0));
-    out += b;
-    web.send(200, "text/plain", out);
-}
-
-// Polarity setting as /status and /api/state write it.
-static const char *polName() { return cfg.autoInvert ? "auto" : cfg.invert ? "inverted" : "normal"; }
-
-// Restart asked from a page: the answer first, a line in the log, then the restart.
-static void webRestart(const char *answer, const char *logText)
-{
-    web.send(200, "text/plain", answer);
-    if (logText) logLine(logPath, logText);
-    delay(300);
-    ESP.restart();
-}
-
-// Bench: a restart, to check what is remembered (files on the SD are closed after every write).
-static void webReboot() { webRestart("OK rebooting\n", nullptr); }
-
-// Debug pages answer only while the debug server setting is on; with only the Wi-Fi app link on,
-// the HTTP server serves /live.json and nothing else.
-// /set?freq=403.000&stype=dfm&full=1&pol=auto|normal|inverted&vol=0..9&fvol=0..9 : exact settings for bench scripts.
-static void webSet()
-{
-    String err;
-    if ((cfg.shUpload || cfg.aprsUp || cfg.aprsFi) && strcmp(uploader_target(), "mock")) { // bench: never real uploads
-        cfg.shUpload = cfg.aprsUp = cfg.aprsFi = false;
-        settingDone();
-    }
-#if PRED_SERVER
-    if (cfg.psOn && !(PRED_SERVER_ALLOW_HTTP && !strncmp(cfg.psUrl, "http://", 7))) { // only a test build to its mock
-        cfg.psOn = false;
-        settingDone();
-    }
-#endif
-    if (web.hasArg("freq")) {
-        double f = web.arg("freq").toDouble();
-        if (f >= 400.0 && f <= 406.0) cfg.freq = f;
-        else err += "freq out of 400-406; ";
-    }
-    if (web.hasArg("stype")) {
-        int t = sonde_type_parse(web.arg("stype").c_str());
-        if (t >= 0) cfg.stype = (uint8_t)t;
-        else err += "unknown stype; ";
-    }
-    if (web.hasArg("full")) cfg.fullFrames = web.arg("full").toInt() != 0;
-    if (web.hasArg("pol")) {
-        String p = web.arg("pol");
-        if (p == "auto") cfg.autoInvert = true;
-        else if (p == "normal" || p == "inverted") {
-            cfg.autoInvert = false;
-            cfg.invert = p == "inverted";
-        } else err += "pol: auto, normal, inverted; ";
-    }
-    if (web.hasArg("vol")) cfg.vol = (uint8_t)constrain(web.arg("vol").toInt(), 0, 9);
-    if (web.hasArg("fvol")) cfg.fvol = (uint8_t)constrain(web.arg("fvol").toInt(), 0, 9);
-    if (web.hasArg("bw")) { // receiver bandwidth in kHz, the nearest of the list (the bench always sets the same)
-        float k = web.arg("bw").toFloat();
-        int best = -1;
-        for (int i = 0; i < Sx1262::BW_COUNT; i++)
-            if (Sx1262::BW_KHZ[i] >= 7.0f && (best < 0 || fabsf(Sx1262::BW_KHZ[i] - k) < fabsf(Sx1262::BW_KHZ[best] - k)))
-                best = i;
-        if (k > 0 && best >= 0) cfg.bwIdx = (uint8_t)best;
-        else err += "bw: kHz; ";
-    }
-    radioChanged();
-    cap.nFull320 = cap.nFull518 = cap.nCut = cap.nShort = 0;
-    char b[220];
-    snprintf(b, sizeof(b), "%sfreq=%.3f stype=%s rx=%s full=%d pol=%s bw=%.1f vol=%d fvol=%d upload=%d aprs=%d\n", err.c_str(),
-             cfg.freq, sonde_type_name(cfg.stype), sonde_type_name(rxType), cfg.fullFrames,
-             polName(), Sx1262::BW_KHZ[cfg.bwIdx], cfg.vol, cfg.fvol,
-             cfg.shUpload, cfg.aprsUp);
-    web.send(err.length() ? 400 : 200, "text/plain", b);
-}
-
-static void gate(uint8_t need, void (*handler)())
-{
-    const char *e = gateDenied(need);
-    if (!e) return handler();
-    if (e == GATE_PASS)
-        return web.requestAuthentication(BASIC_AUTH, "T-Deck SondeTracker", "password needed (settings, System tab)\n");
-    web.send(403, "text/plain", String(e) + "\n");
-}
-
-// ---- Web interface: JSON API for the page at / (same actions as the keys and the settings rows) ----
-static char *apiBuf = nullptr;
-#define API_BUF 24576
-
-static StrOut apiOut()
-{
-    if (!apiBuf) apiBuf = (char *)ps_malloc(API_BUF);
-    return StrOut(apiBuf, apiBuf ? API_BUF : 0);
-}
-
-// ,"kd":metres,"kb":degrees from point 1 to point 2.
-static void addDistBrg(StrOut &o, const char *kd, const char *kb, double lat1, double lon1, double lat2, double lon2)
-{
-    double d, b;
-    geo_dist_brg(lat1, lon1, lat2, lon2, &d, &b);
-    o.add(",\"%s\":%.0f,\"%s\":%.0f", kd, d, kb, b);
-}
-
-static void apiSend(StrOut &o)
-{
-    if (o.full) return web.send(500, "text/plain", "answer too long\n");
-    webSendBig("application/json", apiBuf, o.k);
-}
-
-static void apiState()
-{
-    StrOut o = apiOut();
-    const GpsFix &g = nmea.fix;
-    bool me = myFixOk();
-    o.add("{\"v\":\"" FW_NAME "\",\"sddir\":\"%s\",\"freq\":%.3f,\"rx\":", sdDir, cfg.freq);
-    o.str(sonde_type_name(rxType));
-    o.add(",\"stype\":%d,\"pol\":\"%s\",\"scan\":%d,\"batt\":%d,\"time\":", cfg.stype,
-          polName(), scanning, deckBattPct());
-    char clk[12];
-    localClock(clk, sizeof(clk), false);
-    o.str(clk);
-    o.add(",\"sonde\":{\"have\":%d", track.have);
-    if (track.have) {
-        o.add(",\"id\":");
-        o.str(track.manual ? "TARGET" : track.id);
-        o.add(",\"model\":");
-        o.str(haveLast ? last.model : "");
-        o.add(",\"lat\":%.6f,\"lon\":%.6f,\"alt\":%.0f,\"vv\":%.1f,\"vh\":%.1f,\"dir\":%.0f,\"age\":%lu,\"src\":\"%s\"",
-              track.lat, track.lon, track.alt, track.vV, track.vH, track.vDir,
-              (unsigned long)((millis() - track.ms) / 1000),
-              track.manual ? "manual" : track.fromNet ? "net" : track.restored ? "memory" : "radio");
-    }
-    o.add(",\"rssi\":%.1f,\"frame_age\":%ld,\"batt\":%.1f}", lastRssi,
-          lastOkMs ? (long)((millis() - lastOkMs) / 1000) : -1L, haveLast ? last.battV : 0.0f);
-    double sdist = -1;
-    if (me && track.have) {
-        sdist = geo_distance_m(g.lat, g.lon, track.lat, track.lon);
-        o.add(",\"dist\":%.0f,\"brg\":%.0f,\"elev\":%.1f", sdist, geo_bearing_deg(g.lat, g.lon, track.lat, track.lon),
-              geo_elevation_deg(sdist, track.alt - (g.altM + g.geoidSepM)));
-    }
-    { // where the T-Deck points (key n), as on the Hunt page
-        double tl = track.lat, tn = track.lon, pl0, pn0;
-        int e0;
-        bool sh0, toPred = navPred && bestPred(&pl0, &pn0, &e0, &sh0);
-        if (toPred) {
-            tl = pl0;
-            tn = pn0;
-        }
-        o.add(",\"nav\":\"%s\",\"to\":\"%s\",\"srvok\":%d", navSrv ? "srv" : navPred ? "land" : "sonde",
-              toPred ? (predSrc == PSRC_SRV ? "srv" : "land") : track.manual ? "target" : "sonde", psPredOk());
-        if (me && (track.have || toPred))
-            addDistBrg(o, "tdist", "tbrg", g.lat, g.lon, tl, tn);
-    }
-    {
-        char ib[64];
-        sondeInfoLine(ib, sizeof(ib));
-        o.add(",\"hdg\":%.0f,\"ssats\":%u,\"okpct\":%ld,\"stale\":%d,\"lost\":%.0f,\"info\":",
-              ownHeadingOk() ? ownHeading : -1.0, track.sats, stats.sync ? (long)(100 * stats.eccOk / stats.sync) : -1L,
-              track.have && trackStale(), signalLostM(sdist));
-        o.str(ib);
-        o.add(",\"wait\":");
-        o.str(track.have ? "" : waitText());
-    }
-    o.add(",\"setgen\":%lu", (unsigned long)setGen);
-    o.add(",\"idle\":%.1f,\"bw\":%.1f,\"locked\":%d,\"mute\":%d,\"tag\":", rssiIdle, Sx1262::BW_KHZ[cfg.bwIdx],
-          screenLocked, !cfg.vol && !cfg.fvol);
-#if PRED_SERVER
-    o.str(predsrv_tag());
-#else
-    o.str("");
-#endif
-    double pl, pn;
-    int eta;
-    bool sh;
-    if (bestPred(&pl, &pn, &eta, &sh)) {
-        o.add(",\"pred\":{\"lat\":%.6f,\"lon\":%.6f,\"eta\":%d,\"sh\":%d,\"tag\":", pl, pn, eta, sh);
-        o.str(predSrc == PSRC_SH ? "SH" : predSrc == PSRC_SRV ? predLabel() : "");
-#if PRED_SERVER
-        if (predSrc == PSRC_SRV) o.add(",\"conf\":%d,\"m50\":%.1f", psRes.pred.conf, psRes.pred.m50Km);
-#endif
-        o.add("}");
-    }
-#if PRED_SERVER
-    if (cfg.psOn && psHave && psRes.hunt) {
-        o.add(",\"hunt\":");
-        o.str(psRes.huntSerial);
-    }
-#endif
-    o.add(",\"gps\":{\"fix\":%d,\"sats\":%u,\"lat\":%.6f,\"lon\":%.6f,\"kmh\":%.1f}", me, g.sats, me ? g.lat : 0.0,
-          me ? g.lon : 0.0, me ? g.speedKmh : 0.0f);
-    o.add(",\"up\":{\"rs\":%d,\"fi\":%d,\"log\":%d,\"lines\":%lu},\"debug\":%d,\"theme\":%d,\"sd\":%d", cfg.aprsUp,
-          cfg.aprsFi, cfg.shLog, (unsigned long)shLogLines, cfg.dbgServer, cfg.theme, sdOk);
-    o.add(",\"msg\":");
-    o.str(uiMsg[0] && millis() - uiMsgMs < 6000 ? uiMsg : "");
-    o.add(",\"ask\":{\"open\":%d,\"l1\":", askKind != ASK_NONE);
-    o.str(askLine1);
-    o.add(",\"l2\":");
-    o.str(askLine2);
-    o.add("}}");
-    apiSend(o);
-}
-
-// The T-Deck theme as CSS colours, so the page looks like the screen.
-static void apiTheme()
-{
-    static const char *const K[] = {"bg", "panel", "line", "label", "text", "dim", "accent",
-                                    "good", "warn", "bad", "pos", "pred", "msg"};
-    const uint16_t c[] = {th->bg,     th->panel, th->line, th->label, th->text, th->dim, th->accent,
-                          th->good,   th->warn,  th->bad,  th->pos,   th->pred, th->msg};
-    StrOut o = apiOut();
-    o.add("{");
-    for (int i = 0; i < 13; i++)
-        o.add("%s\"%s\":\"#%02x%02x%02x\"", i ? "," : "", K[i], ((c[i] >> 11) & 31) * 255 / 31,
-              ((c[i] >> 5) & 63) * 255 / 63, (c[i] & 31) * 255 / 31);
-    o.add("}");
-    apiSend(o);
-}
-
-// The sonde on SondeHub (serial as it would be uploaded) and on radiosondy.info (APRS object name), for the
-// map popup. The track keeps no type: it comes from the shape of the serial; a manual target has no links.
-static void trackLinks(StrOut &o)
-{
-    if (!track.have || track.manual || !track.id[0]) return;
-    static const uint8_t T[] = {ST_RS41, ST_DFM, ST_M10, ST_IMET54};
-    for (uint8_t t : T) {
-        if (!sh_serial_ok(t, track.id)) continue;
-        o.add(",\"links\":{\"sh\":");
-        o.str(track.id);
-        char nm[10];
-        if (aprs_object_name(t, track.id, nm)) {
-            for (int i = 8; i >= 0 && nm[i] == ' '; i--) nm[i] = 0; // padded to 9 for APRS
-            o.add(",\"rs\":");
-            o.str(nm);
-        }
-        o.add("}");
-        return;
-    }
-}
-
-// /api/track?gen=G&n=N: the page already has N points of track generation G, so only the newer ones are
-// sent; after a reset or a thinning (another gen) the whole track, at most TRK_MAX points (about 14 KB).
-static void apiTrack()
-{
-    StrOut o = apiOut();
-    int from = web.arg("gen").toInt() == trkGen ? web.arg("n").toInt() : 0;
-    if (from < 0 || from > nTrk) from = 0;
-    o.add("{\"gen\":%u,\"from\":%d,\"p\":[", trkGen, from);
-    for (int i = from; i < nTrk; i++) o.add("%s[%.5f,%.5f]", i > from ? "," : "", trkLat[i], trkLon[i]);
-    o.add("]");
-    if (track.have) o.add(",\"sonde\":[%.6f,%.6f]", track.lat, track.lon);
-    trackLinks(o);
-    if (myFixOk()) o.add(",\"me\":[%.6f,%.6f]", nmea.fix.lat, nmea.fix.lon);
-    if (pred.ok && !track.manual) o.add(",\"pred\":[%.6f,%.6f]", pred.lat, pred.lon);
-    const ShPrediction *sp = shPred();
-    if (shPredOk() && !sp->landed) {
-        uint32_t g = sp->landTime ^ (uint32_t)sp->n; // the page has this path already: not sent again
-        o.add(",\"shpred\":[%.6f,%.6f],\"shgen\":%lu", sp->landLat, sp->landLon, (unsigned long)g);
-        if ((uint32_t)strtoul(web.arg("shg").c_str(), nullptr, 10) != g) {
-            o.add(",\"shpath\":[");
-            for (int i = 0; i < sp->n; i++) o.add("%s[%.5f,%.5f]", i ? "," : "", sp->lat[i], sp->lon[i]);
-            o.add("]");
-        }
-    }
-#if PRED_SERVER
-    if (psPredOk()) {
-        o.add(",\"srvpred\":[%.6f,%.6f],\"srvtag\":", psRes.pred.lat, psRes.pred.lon);
-        o.str(predsrv_tag());
-    }
-#endif
-    o.add("}");
-    apiSend(o);
-}
-
-static void apiPresets()
-{
-    StrOut o = apiOut();
-    o.add("{\"cur\":%d,\"p\":[", activePreset());
-    for (int i = 0; i < nPlist; i++) {
-        o.add("%s{\"f\":%.3f,\"t\":", i ? "," : "", plist[i].khz / 1000.0);
-        o.str(sonde_type_name(plist[i].type));
-        o.add(",\"n\":");
-        o.str(plist[i].name);
-        o.add(",\"g\":");
-        o.str(plist[i].group);
-        o.add("}");
-    }
-    o.add("]}");
-    apiSend(o);
-}
-
-// /api/do?a=freq&v=404.5 | step&v=-10 (kHz) | preset&i=N (-1 auto) | type&v=N | scan | stop | ask&yes=1
-// | pol&v=auto|normal|inverted | mute | reset | kml | nav&v=sonde|land|srv | target&v=lat lon | psave&n=name
-// | pdel&i=N | peu | pnext | lock&v=0|1 | follow&s=SERIAL | unfollow | shtarget&s=SERIAL | shtarget&t=TIME | wdel&i=N
-// | reboot. The answer is the T-Deck's message, or OK.
-static void apiDo()
-{
-    String a = web.arg("a"), v = web.arg("v");
-    uint32_t msg0 = uiMsgMs;
-    if (a == "pol") {
-        int m = v == "auto" ? 0 : v == "normal" ? 1 : v == "inverted" ? 2 : -1;
-        if (m < 0) return web.send(400, "text/plain", "auto, normal or inverted\n");
-        polSet(m);
-    } else if (a == "mute") {
-        soundToggle();
-    } else if (a == "reset") {
-        resetStats();
-    } else if (a == "kml") {
-        if (!track_id_ok(huntId())) return web.send(400, "text/plain", "no sonde received yet\n");
-        char p[80];
-        snprintf(p, sizeof(p), "%s/%s.kml", trackDir, huntId());
-        if (sdOk) SD.remove(p); // an old file must not pass for a new one
-        exportKml();
-        if (!SD.exists(p)) return web.send(500, "text/plain", String(uiMsg) + "\n");
-        return web.send(200, "text/plain", String("KML ") + p + "\n");
-    } else if (a == "nav") {
-        int m = v == "sonde" ? 0 : v == "land" ? 1 : v == "srv" ? 2 : -1;
-        if (m < 0) return web.send(400, "text/plain", "sonde, land or srv\n");
-        if (m == 2 && !psPredOk()) return web.send(400, "text/plain", "no server point now\n");
-        navSet(m);
-    } else if (a == "target") {
-        setTarget(v);
-    } else if (a == "psave") {
-        savePresetNamed(web.arg("n")); // asks Yes/No: the page shows the question
-    } else if (a == "pdel") {
-        int i = web.arg("i").toInt();
-        if (i < 0 || i >= nPlist) return web.send(400, "text/plain", "no such preset\n");
-        deletePresetAsk(i);
-    } else if (a == "peu") {
-        addDefaultPresets();
-    } else if (a == "pnext") {
-        nextPreset();
-    } else if (a == "lock") {
-        setLocked(v == "1");
-    } else if (a == "follow") {
-        String q = web.arg("s");
-        int i = 0;
-        while (i < netr->nSondes && q != netr->sondes[i].serial) i++;
-        if (i == netr->nSondes) return web.send(400, "text/plain", "sonde not in the SondeHub list now\n");
-        followSonde(netr->sondes[i]);
-    } else if (a == "wdel") {
-        int i = web.arg("i").toInt();
-        if (i < 0 || i >= nWifiSaved) return web.send(400, "text/plain", "no such network\n");
-        savedDeleteAsk(i + 1); // asks Yes/No: the page shows the question
-    } else if (a == "unfollow") {
-        unfollowSonde();
-    } else if (a == "shtarget") {
-        if (web.hasArg("t")) {
-            int i = launchIndex((uint32_t)strtoul(web.arg("t").c_str(), nullptr, 10));
-            if (i < 0) return web.send(400, "text/plain", "launch no longer in the list\n");
-            targetLaunch(i);
-        } else {
-            const ShSummary &x = netr->summary;
-            if (!x.ok || web.arg("s") != netr->summaryFor) return web.send(400, "text/plain", "no data for this serial yet\n");
-            targetSummary(x);
-        }
-    } else if (a == "reboot") {
-        webRestart("restarting\n", "# restart from the web page");
-    } else if (a == "freq") {
-        double f = web.arg("v").toDouble();
-        if (f < 400.0 || f > 406.0) return web.send(400, "text/plain", "400-406 MHz\n");
-        setFreq(f, true);
-    } else if (a == "step") {
-        changeFreq(web.arg("v").toInt() / 1000.0);
-    } else if (a == "preset") {
-        int i = web.arg("i").toInt();
-        if (i == -1) presetsAuto();
-        else if (i >= 0 && i < nPlist) usePreset(i);
-        else return web.send(400, "text/plain", "no such preset\n");
-    } else if (a == "type") {
-        int t = web.arg("v").toInt();
-        if (t < 0 || t >= ST_COUNT) return web.send(400, "text/plain", "no such type\n");
-        cfg.stype = (uint8_t)t;
-        radioChanged();
-        setMsgf("sonde type: %s", t == ST_AUTO ? "auto" : sonde_type_name(t));
-    } else if (a == "scan") {
-        if (!scanning) scanStart();
-    } else if (a == "stop") {
-        if (scanning) {
-            scanFinish(false);
-            setMsg("scan stopped");
-        }
-    } else if (a == "ask") {
-        if (askKind != ASK_NONE) askAnswer(web.arg("yes") == "1");
-    } else {
-        return web.send(400, "text/plain", "unknown action\n");
-    }
-    drawUi();
-    web.send(200, "text/plain", uiMsgMs != msg0 && uiMsg[0] ? String(uiMsg) + "\n" : String("OK\n"));
-}
-
-// SondeHub data for the web page, without touching the T-Deck's own SondeHub page:
-// /api/sh?l=near | landed&p=0..3 | launches | summary&s=SERIAL. Each call keeps that query alive (90 s).
-static void shRow(StrOut &o, const ShSonde &x, double rl, double rn, bool ref, long now)
-{
-    o.add("{\"s\":");
-    o.str(x.serial);
-    o.add(",\"t\":");
-    o.str(x.type);
-    o.add(",\"lat\":%.5f,\"lon\":%.5f,\"alt\":%.0f,\"vv\":%.1f,\"vh\":%.1f,\"f\":%.3f,\"age\":%ld",
-          x.lat, x.lon, x.alt, x.velV, x.velH, x.freqMhz, now && x.time ? now - (long)x.time : -1L);
-    if (ref) addDistBrg(o, "d", "b", rl, rn, x.lat, x.lon);
-    o.add("}");
-}
-
-static void apiSh()
-{
-    String l = web.arg("l");
-    StrOut o = apiOut();
-    double rl, rn;
-    bool ref = refPoint(&rl, &rn);
-    long now = netTimeOk() ? (long)time(nullptr) : 0;
-    o.add("{\"net\":%d,\"time\":%d,\"follow\":", cfg.net, netTimeOk());
-    o.str(followId());
-    if (l == "near" || l == "landed") {
-        bool landed = l == "landed";
-        if (landed) {
-            int p = web.arg("p").toInt();
-            if (p >= 0 && p < 4) webLandedIdx = p;
-            webLandedMs = millis();
-        } else {
-            webNearMs = millis();
-        }
-        const ShSonde *arr = landed ? netr->landed : netr->sondes;
-        int n = landed ? netr->nLanded : netr->nSondes;
-        uint32_t ms = landed ? netr->landedMs : netr->sondesMs;
-        bool ready = ms && (!landed || netr->landedLast == LANDED_PERIOD_S[webLandedIdx]);
-        o.add(",\"ready\":%d,\"age\":%ld,\"p\":%d,\"rows\":[", ready, ms ? (long)((millis() - ms) / 1000) : -1L,
-              webLandedIdx);
-        static int16_t ord[NET_MAX_LANDED];
-        static float dist[NET_MAX_LANDED];
-        int k = 0;
-        for (int i = 0; ready && i < n; i++) {
-            if (landed && !shLanded(arr[i], now)) continue;
-            float d = ref ? (float)geo_distance_m(rl, rn, arr[i].lat, arr[i].lon) : 0;
-            int j = k++;
-            for (; j > 0 && dist[j - 1] > d; j--) { // nearest first
-                ord[j] = ord[j - 1];
-                dist[j] = dist[j - 1];
-            }
-            ord[j] = (int16_t)i;
-            dist[j] = d;
-        }
-        for (int j = 0; j < k; j++) {
-            if (j) o.add(",");
-            shRow(o, arr[ord[j]], rl, rn, ref, now);
-        }
-        o.add("]");
-    } else if (l == "launches") {
-        webLaunchMs = millis();
-        o.add(",\"ready\":%d,\"rows\":[", netr->nSites > 0);
-        for (int i = 0; i < netr->nLaunch; i++) {
-            const NetLaunch &x = netr->launch[i];
-            const ShSite &st = netr->sites[x.site];
-            o.add("%s{\"i\":%d,\"site\":", i ? "," : "", i);
-            o.str(st.name[0] ? st.name : st.id);
-            o.add(",\"time\":%lu,\"km\":%.0f,\"f\":%.3f,\"burst\":%.0f,\"asc\":%.1f,\"desc\":%.1f",
-                  (unsigned long)x.time, st.distKm, st.freqMhz, st.burst, st.ascent, st.descent);
-            if (x.pred.ok)
-                o.add(",\"land\":[%.5f,%.5f,%lu]", x.pred.landLat, x.pred.landLon, (unsigned long)x.pred.landTime);
-            o.add(",\"tried\":%d}", x.tried);
-        }
-        o.add("]");
-    } else if (l == "summary") {
-        String q = web.arg("s");
-        q.trim();
-        q.toUpperCase();
-        bool okSer = q.length() && q.length() <= 11;
-        for (char c : q) okSer = okSer && (isalnum((unsigned char)c) || c == '-');
-        if (!okSer) return web.send(400, "text/plain", "serial, e.g. X1234567\n");
-        if (strcmp(webSummary, q.c_str())) snprintf(webSummary, sizeof(webSummary), "%s", q.c_str());
-        webSumMs = millis();
-        const ShSummary &x = netr->summary;
-        bool ready = !strcmp(netr->summaryFor, webSummary);
-        o.add(",\"ready\":%d,\"found\":%d", ready, ready && x.ok);
-        if (ready && x.ok) {
-            o.add(",\"s\":");
-            o.str(x.serial);
-            o.add(",\"t\":");
-            o.str(x.type);
-            o.add(",\"site\":");
-            o.str(x.site);
-            o.add(",\"f\":%.3f,\"rec\":%d", x.freqMhz, x.recovered);
-            if (x.haveLaunch) o.add(",\"launch\":[%.5f,%.5f,%lu]", x.launchLat, x.launchLon, (unsigned long)x.launchTime);
-            if (x.haveBurst) o.add(",\"burst\":%.0f", x.burstAlt);
-            if (x.haveLast)
-                o.add(",\"last\":[%.5f,%.5f,%.0f,%.1f,%lu]", x.lastLat, x.lastLon, x.lastAlt, x.lastVelV,
-                      (unsigned long)x.lastTime);
-            if (x.havePredLand) o.add(",\"land\":[%.5f,%.5f]", x.landLat, x.landLon);
-            if (ref && x.haveLast)
-                addDistBrg(o, "d", "b", rl, rn, x.lastLat, x.lastLon);
-        }
-    } else {
-        return web.send(400, "text/plain", "near, landed, launches or summary\n");
-    }
-    o.add("}");
-    apiSend(o);
-}
-
-// Signal page of the web: the idle level (sampled after each screen redraw), the last frame and the distance.
-static void apiLive()
-{
-    StrOut o = apiOut();
-    o.add("{\"idle\":%.1f,\"last\":%.1f,\"fage\":%ld", rssiIdle, haveLast ? lastRssi : 0.0f,
-          lastOkMs ? (long)((millis() - lastOkMs) / 1000) : -1L);
-    if (myFixOk() && track.have)
-        addDistBrg(o, "dist", "brg", nmea.fix.lat, nmea.fix.lon, track.lat, track.lon);
-    o.add(",\"gage\":%ld}", track.have ? (long)((millis() - track.ms) / 1000) : -1L);
-    apiSend(o);
-}
-
-// GPS page of the web: fix, precision, satellites of every constellation, position, time, aid.
-static void apiGps()
-{
-    StrOut o = apiOut();
-    const GpsFix &g = nmea.fix;
-    bool fix = myFixOk();
-    char clk[12];
-    localClock(clk, sizeof(clk), true);
-    o.add("{\"seen\":%d,\"fix\":%d,\"type\":%u,\"used\":%u,\"hdop\":%.1f,\"pdop\":%.1f,\"first\":%lu,\"up\":%lu",
-          gpsSeen, fix, g.fixType, g.sats, g.hdop, g.pdop, (unsigned long)(firstFixMs / 1000),
-          (unsigned long)(millis() / 1000));
-    if (fix) o.add(",\"lat\":%.6f,\"lon\":%.6f,\"alt\":%.0f,\"kmh\":%.1f,\"crs\":%.0f", g.lat, g.lon, g.altM, g.speedKmh, g.courseDeg);
-    if (myPosSaved) o.add(",\"saved\":[%.4f,%.4f]", myLat, myLon);
-    o.add(",\"clock\":");
-    o.str(clk);
-    o.add(",\"utc\":%d,\"aid\":", !cfg.tzMin && cfg.dst == TZ_DST_OFF);
-    o.str(aidSent ? aidText : gpsModel == GPS_MODEL_L76K ? "not for this GPS model" : firstFixMs ? "not needed" : "waiting for time");
-    o.add(",\"sv\":[");
-    static const char SYS[GNSS_COUNT] = {'G', 'R', 'E', 'C', 'J'};
-    bool first = true;
-    for (int k = 0; k < GNSS_COUNT; k++)
-        for (int i = 0; i < nmea.nSv[k]; i++) {
-            const SatInView &v = nmea.sv[k][i];
-            o.add("%s[\"%c\",%u,%d,%u,%u]", first ? "" : ",", SYS[k], v.prn, v.elev, v.az, v.snr);
-            first = false;
-        }
-    o.add("]}");
-    apiSend(o);
-}
-
-// Info page of the web: the same lines as on the T-Deck, with their colour.
-static void apiInfo()
-{
-    StrOut o = apiOut();
-    o.add("{\"l\":[");
-    int n = 0;
-    diagLines([&](int row, uint16_t col, const String &t) {
-        const char *k = col == UI_GOOD ? "good" : col == UI_MSG ? "msg" : col == UI_ACCENT ? "on" : col == UI_WARN ? "warn"
-                        : col == UI_LABEL ? "label" : col == UI_TEXT ? "text" : "dim";
-        o.add("%s[%d,\"%s\",", n++ ? "," : "", row, k);
-        o.str(t.c_str());
-        o.add("]");
-    });
-    o.add("]}");
-    apiSend(o);
-}
-
-// Scan progress for the web page: both sweeps as hex bytes (dBm + 160), candidates, phase.
-static void apiScan()
-{
-    StrOut o = apiOut();
-    o.add("{\"on\":%d,\"phase\":%d,\"pos\":%d,\"bins\":%d,\"round\":%d,\"noise\":%d,\"np\":%d,\"s\":%lu",
-          scanning, scanPhase, scanPos, SCAN_BINS, scanRound, scanNoise, nPlist,
-          scanning ? (unsigned long)((millis() - scanStartMs) / 1000) : 0UL);
-    for (int k = 0; k < 2; k++) {
-        const int8_t *a = k ? scanHold : scanRssi;
-        o.add(k ? "\",\"h\":\"" : ",\"r\":\"");
-        for (int i = 0; i < SCAN_BINS; i++) o.add("%02x", (unsigned)constrain(a[i] + 160, 0, 255));
-    }
-    o.add("\",\"c\":[");
-    for (int i = 0; i < scanNCand; i++)
-        o.add("%s[%lu,%d,%d,%d]", i ? "," : "", (unsigned long)scanCandKhz[i], scanCandRssi[i], scanCandType[i],
-              i == scanIdx && scanPhase >= SCAN_TRY);
-    o.add("]}");
-    apiSend(o);
-}
-
-// Rows the page handles itself: text fields, and lists that on the T-Deck open over the settings.
-static const char *settingKind(int item)
-{
-    switch (item) {
-    case 2: case 3: case 4: case 28: case 39: return "text";
-#if PRED_SERVER
-    case 45: case 46: return "text";
-#endif
-    case 12: case 25: case 32: return "list";
-    case 19: return "radio";
-    case 20: case 14: case 51: return "info";
-    default: return "action";
-    }
-}
-
-// Colour of a settings value as the class of the web page (.k-...): the same names as the CSS there.
-static const char *colorClass(uint16_t c)
-{
-    const struct { // not static: the theme can change
-        uint16_t col;
-        const char *cls;
-    } M[] = {{UI_ACCENT, "on"}, {UI_WARN, "warn"}, {UI_BAD, "bad"}, {UI_GOOD, "good"}, {UI_POS, "pos"},
-             {UI_MSG, "msg"},   {UI_LINE, "na"},   {UI_LABEL, "label"}, {UI_TEXT, "text"}};
-    for (const auto &m : M)
-        if (c == m.col) return m.cls;
-    return "dim";
-}
-
-static void apiSettings()
-{
-    StrOut o = apiOut();
-    static const char *vals[SET_ROWS];
-    static char store[SET_ROWS][40];
-    static uint16_t cols[SET_ROWS];
-    for (int i = 0; i < SET_ROWS; i++) vals[i] = nullptr;
-    settingsValues([](int i, uint16_t col, const char *t) {
-        if (i < 0 || i >= SET_ROWS) return;
-        snprintf(store[i], sizeof(store[i]), "%s", t);
-        vals[i] = store[i];
-        cols[i] = col;
-    });
-    o.add("{\"tabs\":[");
-    for (int t = 0; t < SET_TABS; t++) {
-        o.add("%s{\"name\":", t ? "," : "");
-        o.str(SET_TAB_NAME[t]);
-        o.add(",\"rows\":[");
-        for (int r = 0; r < SET_TAB_N[t]; r++) {
-            int it = SET_TAB_ITEMS[t][r];
-            o.add("%s{\"i\":%d,\"name\":", r ? "," : "", it);
-            o.str(SET_NAME[it]);
-            o.add(",\"val\":");
-            o.str(vals[it] ? vals[it] : "");
-            o.add(",\"c\":\"%s\",\"k\":\"%s\"}", colorClass(cols[it]), settingKind(it));
-        }
-        o.add("]}");
-    }
-    o.add("]}");
-    apiSend(o);
-}
-
-// /api/setting?item=N[&text=...]: the same as pressing the row on the T-Deck, or typing the field.
-// A row of this build: in one of the tabs (rows 44-46 exist only with the prediction server).
-static bool setRowExists(int item)
-{
-    for (int t = 0; t < SET_TABS; t++)
-        for (int r = 0; r < SET_TAB_N[t]; r++)
-            if (SET_TAB_ITEMS[t][r] == item) return true;
-    return false;
-}
-
-static void apiSetting()
-{
-    int item = web.arg("item").toInt();
-    if (!setRowExists(item)) return web.send(400, "text/plain", "no such row\n");
-    uint32_t msg0 = uiMsgMs; // the T-Deck's message about this row goes back to the page
-    const char *k = settingKind(item);
-    if (!strcmp(k, "text")) {
-        if (!web.hasArg("text")) return web.send(400, "text/plain", "text needed\n");
-        String t = web.arg("text");
-        if (item == 28) {
-            setAprsPass(t);
-        } else {
-            editKind = item == 39 ? 8 : item == 45 ? 9 : item == 46 ? 10 : (uint8_t)item;
-            textInput = t;
-            applyText(false);
-            textEditing = false;
-        }
-    } else if (!strcmp(k, "action")) {
-        bool info = shInfoOpen;
-        settingsAction(item);
-        if (shInfoOpen && !info) { // the SondeHub explanation: shown by the page, not on the T-Deck
-            shInfoOpen = false;
-            drawUi();
-            return web.send(200, "text/plain", "SHINFO\n");
-        }
-    } else {
-        return web.send(400, "text/plain", "handled by the page\n");
-    }
-    drawUi();
-    web.send(200, "text/plain", uiMsgMs != msg0 && uiMsg[0] ? String(uiMsg) + "\n" : String("OK\n"));
-}
-
-// /api/list?l=tz | wifi[&scan=1] | saved, and &pick=N to choose a row.
-static void apiList()
-{
-    String l = web.arg("l");
-    bool pick = web.hasArg("pick");
-    int n = web.arg("pick").toInt();
-    StrOut o = apiOut();
-    if (l == "tz") {
-        if (pick) {
-            tzPick(n);
-            return web.send(200, "text/plain", "OK\n");
-        }
-        o.add("{\"cur\":%d,\"rows\":[", tz_zone_index(cfg.tzMin));
-        for (int i = 0; i < TZ_ZONE_COUNT; i++) {
-            char z[12];
-            tz_offset_name(TZ_ZONES[i].min, z, sizeof(z));
-            char b[80];
-            snprintf(b, sizeof(b), "%s  %s", z, TZ_ZONES[i].places);
-            o.add("%s", i ? "," : "");
-            o.str(b);
-        }
-        o.add("]}");
-    } else if (l == "wifi") {
-        if (web.hasArg("scan")) {
-            wifiScanning = true; // wifiPick takes its result
-            uploader_scan_start();
-            return web.send(200, "text/plain", "OK\n");
-        }
-        if (pick) {
-            String pw = web.arg("pass");
-            if (pw.length() > 63) return web.send(400, "text/plain", "password: up to 63 characters\n");
-            for (char c : pw)
-                if ((uint8_t)c < 0x20) return web.send(400, "text/plain", "password: no control characters\n");
-            if (!wifiPick(n, false, web.hasArg("pass") ? pw.c_str() : nullptr))
-                return web.send(400, "text/plain", "no such network\n");
-            return web.send(200, "text/plain", "OK\n");
-        }
-        int c = uploader_scan_result(wifiNets, WIFI_SCAN_MAX);
-        o.add("{\"state\":%d,\"rows\":[", c < 0 ? c : 0);
-        for (int i = 0; i < c; i++) {
-            o.add("%s{\"n\":", i ? "," : "");
-            o.str(wifiNets[i].ssid);
-            o.add(",\"rssi\":%d,\"lock\":%d}", wifiNets[i].rssi, wifiNets[i].secure);
-        }
-        o.add("]}");
-    } else if (l == "saved") {
-        if (pick) {
-            savedPick(n); // 0: keep the network in use (asks first), else that saved network
-            return web.send(200, "text/plain", "OK\n");
-        }
-        wifiSavedLoad();
-        o.add("{\"ssid\":");
-        o.str(cfg.ssid);
-        o.add(",\"rows\":[");
-        for (int i = 0; i < nWifiSaved; i++) {
-            o.add("%s", i ? "," : "");
-            o.str(wifiSaved[i].ssid);
-        }
-        o.add("]}");
-    } else {
-        return web.send(400, "text/plain", "l: tz, wifi, saved\n");
-    }
-    apiSend(o);
-}
-
-static void webUiPage();
-
-// Starts the server once Wi-Fi is up, stops it when the settings are turned off.
-static void pollDebugServer()
-{
-    bool want = (cfg.dbgServer || cfg.webUi || cfg.apps == 2) && WiFi.status() == WL_CONNECTED;
-    static bool routes = false;
-    static bool announced = false;
-    if (want && !webRunning) {
-        if (!routes) { // register once: begin/stop may repeat when the setting is toggled
-            web.on("/", [] {
-                if (!cfg.webUi && cfg.dbgServer) { // only the debug pages are on
-                    web.sendHeader("Location", "/debug");
-                    return web.send(302, "text/plain", "");
-                }
-                gate(GATE_WEB, webUiPage);
-            });
-            web.on("/debug", [] { gate(GATE_DEBUG, webRoot); });
-            web.on("/api/state", [] { gate(GATE_WEB, apiState); });
-            web.on("/api/track", [] { gate(GATE_WEB, apiTrack); });
-            web.on("/api/theme", [] { gate(GATE_FILES, apiTheme); }); // also the debug page
-            web.on("/api/presets", [] { gate(GATE_WEB, apiPresets); });
-            web.on("/api/scan", [] { gate(GATE_WEB, apiScan); });
-            web.on("/api/sh", [] { gate(GATE_WEB, apiSh); });
-            web.on("/api/live", [] { gate(GATE_WEB, apiLive); });
-            web.on("/api/gps", [] { gate(GATE_WEB, apiGps); });
-            web.on("/api/info", [] { gate(GATE_WEB, apiInfo); });
-            web.on("/api/settings", [] { gate(GATE_WEB, apiSettings); });
-            web.on("/api/do", HTTP_POST, [] { gate(GATE_WEB | GATE_ACT, apiDo); });
-            web.on("/api/setting", HTTP_POST, [] { gate(GATE_WEB | GATE_ACT, apiSetting); });
-            web.on("/api/list", [] { // reading a list is free, choosing a row or scanning acts
-                gate(GATE_WEB | (web.hasArg("pick") || web.hasArg("scan") ? GATE_ACT : 0), apiList);
-            });
-            web.on("/status", [] { gate(GATE_DEBUG, webStatus); });
-            web.on("/log", [] { gate(GATE_DEBUG, webLog); });
-            web.on("/shot.bmp", [] { gate(GATE_DEBUG, webShot); });
-            web.on("/upload_last", [] { gate(GATE_DEBUG, webUploadLast); });
-            web.on("/sdhash", [] { gate(GATE_DEBUG, webSdHash); });
-            web.on("/key", [] { gate(GATE_DEBUG | GATE_ACT, webKey); });
-            web.on("/set", [] { gate(GATE_DEBUG | GATE_ACT, webSet); });
-            web.on("/touch", [] { gate(GATE_DEBUG | GATE_ACT, webTouch); });
-            web.on("/reboot", [] { gate(GATE_DEBUG | GATE_ACT, webReboot); });
-            web.on("/i2c", [] { gate(GATE_DEBUG | GATE_ACT, webI2c); });
-            web.on("/files", [] { gate(GATE_FILES, webFiles); });
-            web.on("/dl", [] { gate(GATE_FILES, webDownload); });
-            web.on("/upload", HTTP_POST, [] { gate(GATE_FILES, webUploadDone); }, webUploadData);
-            web.on("/rename", HTTP_POST, [] { gate(GATE_FILES | GATE_ACT, webRename); });
-            web.on("/delete", HTTP_POST, [] { gate(GATE_FILES | GATE_ACT, webDelete); });
-            web.on("/live.json", webLiveJson);
-            routes = true;
-        }
-        web.begin();
-        static const char *hdr[] = {"X-TDeck", "Sec-Fetch-Site", "If-None-Match"}; // after begin(), which resets it
-        web.collectHeaders(hdr, 3);
-        webRunning = true;
-        announced = false;
-    }
-    if (webRunning && (cfg.dbgServer || cfg.webUi) && !announced) {
-        announced = true;
-        String ip = WiFi.localIP().toString();
-        logLine(logPath, (String("# web server on http://") + ip + "/").c_str());
-        // Not over a fresh message (e.g. why a Wi-Fi just tried was left): the address is in the log anyway.
-        if (millis() - uiMsgMs > 8000)
-            setMsg((String(cfg.webUi ? "web: http://" : "debug: http://") + ip + (cfg.webUi ? "/" : "/debug")).c_str());
-    }
-    if (!cfg.dbgServer && !cfg.webUi) announced = false;
-    if (!want && webRunning) {
-        web.stop();
-        webRunning = false;
-    }
-    if (webRunning) web.handleClient();
-}
-
 static uint32_t splashMs = 0;
 
 // The folder of this build and the paths in it (public and private builds have their own, created when missing).
@@ -8453,7 +3893,8 @@ static void sdLayout()
                  {aprsfiPath, sizeof(aprsfiPath), "aprsfi.txt"},
                  {gpsdbPath, sizeof(gpsdbPath), "gpsdb.ubx"},
                  {presetPath, sizeof(presetPath), "presets.txt"},
-                 {wifiPath, sizeof(wifiPath), "wifi.txt"}};
+                 {wifiPath, sizeof(wifiPath), "wifi.txt"},
+                 {settingsPath, sizeof(settingsPath), "settings.txt"}};
     for (auto &x : paths) snprintf(x.p, x.n, "%s/%s", sdDir, x.name);
     if (sdOk && !SD.exists(sdDir)) SD.mkdir(sdDir);
 }
@@ -8490,7 +3931,7 @@ static void drawSplash()
 // Try faster clocks first and keep the
 // first one that reads a known file twice with the same content; 800 kHz stays the last resort.
 
-static uint32_t sdChecksum(const char *path, size_t *len)
+uint32_t sdChecksum(const char *path, size_t *len)
 {
     File f = SD.open(path, FILE_READ);
     if (!f) return 0;
@@ -8619,6 +4060,7 @@ void setup()
     bootStep("SD card...");
     sdOk = sdStart();
     sdLayout();
+    versionCheck();
 
     Serial1.setRxBufferSize(4096); // GPS keeps talking while a frame capture blocks the loop
     prefs.begin("rs41gps", true);
@@ -8636,6 +4078,7 @@ void setup()
     bootStep("settings...");
     rs_init();
     loadSettings();
+    cfgCheckKeys();
     loadPresets();
     wifiSavedLoad();
     aprsFiLoad();
@@ -8681,6 +4124,8 @@ void setup()
     bootStep("ready");
     while (millis() - splashMs < 1500) delay(10);
     if (lastRunNote[0]) setMsg("restarted after a hang: see log");
+    cfgBakDirtyMs = millis() | 1; // the copy on the SD refreshed once (not while the version question is open)
+    if (verPending) versionAsk();
     drawUi();
     // From here a main loop stuck for LOOP_WDT_S seconds restarts the T-Deck.
     esp_task_wdt_init(LOOP_WDT_S, true);
@@ -8748,6 +4193,7 @@ void loop()
     crumb("net app");
     netAppPoll();
     predServerPoll();
+    cfgBakPoll();
     static uint32_t usMs = 0;
     if (millis() - usMs >= 250) { // SondeHub's answer and Wi-Fi events in the log (status copied 4 times a second)
         usMs = millis();
@@ -8852,6 +4298,7 @@ void loop()
         crumb("after redraw");
         // Radio work after the redraw, not right before it (shared SPI bus, see drawUi).
         if (radioOk) rssiIdle = cap.rssiNow();
+        if (radioOk && afcActive() && afc_idle(&afc, now - lastOkMs)) afcRetune();
         bool rot = typeRotates();
         uint32_t dwell = rot ? AUTO_ROTATE_MS : AUTO_INVERT_MS;
         if ((cfg.autoInvert || rot) && !scanning && radioOk && now - cap.lastSyncMs() > dwell &&

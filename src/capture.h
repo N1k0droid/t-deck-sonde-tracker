@@ -32,6 +32,13 @@ public:
     explicit Capture(Sx1262 &r) : radio(r) {}
     // type: a SondeType other than AUTO (bit rate, sync word and packet length differ).
     void configure(uint8_t type, double freqMhz, uint8_t bwCode, bool invert);
+    // Between frames: another frequency inside the calibrated band and another filter; same type and polarity.
+    void retune(double freqMhz, uint8_t bwCode);
+    // RS41 lock (bench): sync bytes searched, the last 8, 6 or 4 of the word, and preamble detector
+    // (0x00 off, 0x04 8 bits, 0x05 16, 0x06 24). Used from the next configure().
+    void setRs41Lock(uint8_t syncBytes, uint8_t preDetect) { rsSync = syncBytes; rsPre = preDetect; }
+    uint8_t rs41SyncBytes() const { return rsSync; }
+    uint8_t rs41Preamble() const { return rsPre; }
     uint8_t type() const { return ctype; }
     // Non-blocking while waiting for sync; blocks for the rest of the packet once sync is seen.
     bool poll(CaptureResult &out);
@@ -58,6 +65,7 @@ private:
     bool syncSeen = false;
     bool full = false;
     uint8_t ctype = ST_RS41;
+    uint8_t rsSync = 8, rsPre = 0x05;
     int pktLen() const;
     float byteUs() const;
 };

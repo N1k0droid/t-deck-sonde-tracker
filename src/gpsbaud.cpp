@@ -22,19 +22,7 @@ const char *gps_model_name(GpsModel m)
     return m == GPS_MODEL_UBLOX ? "u-blox" : m == GPS_MODEL_L76K ? "L76K" : "unknown";
 }
 
-static size_t ubx_finish(uint8_t *out, uint8_t cls, uint8_t id, uint16_t payloadLen)
-{
-    out[0] = 0xB5;
-    out[1] = 0x62;
-    out[2] = cls;
-    out[3] = id;
-    put_le16(out + 4, payloadLen);
-    size_t len = 8 + payloadLen;
-    ubx_checksum(out, len, &out[len - 2], &out[len - 1]);
-    return len;
-}
-
-size_t ubx_mon_ver_poll(uint8_t *out) { return ubx_finish(out, 0x0A, 0x04, 0); }
+size_t ubx_mon_ver_poll(uint8_t *out) { return ubx_frame(out, 0x0A, 0x04, 0); }
 
 size_t ubx_valget_baud(uint8_t *out, uint8_t layer)
 {
@@ -43,7 +31,7 @@ size_t ubx_valget_baud(uint8_t *out, uint8_t layer)
     p[1] = layer;
     put_le16(p + 2, 0); // position
     put_le32(p + 4, UBX_KEY_UART1_BAUD);
-    return ubx_finish(out, 0x06, 0x8B, 8);
+    return ubx_frame(out, 0x06, 0x8B, 8);
 }
 
 size_t ubx_valset_uart_ram(uint8_t *out, uint32_t baud)
@@ -56,7 +44,7 @@ size_t ubx_valset_uart_ram(uint8_t *out, uint32_t baud)
     put_le32(p + 8, baud);
     put_le32(p + 12, UBX_KEY_UART1_NMEA_OUT);
     p[16] = 1;
-    return ubx_finish(out, 0x06, 0x8A, 17);
+    return ubx_frame(out, 0x06, 0x8A, 17);
 }
 
 size_t ubx_cfg_factory(uint8_t *out)
@@ -65,7 +53,7 @@ size_t ubx_cfg_factory(uint8_t *out)
     put_le32(p, 0xFFFFFFFFu);     // clear: all saved config (BBR and Flash, no deviceMask)
     put_le32(p + 4, 0);           // save: nothing
     put_le32(p + 8, 0xFFFFFFFFu); // load: rebuild the current config from defaults
-    return ubx_finish(out, 0x06, 0x09, 12);
+    return ubx_frame(out, 0x06, 0x09, 12);
 }
 
 bool ubx_valget_baud_parse(const uint8_t *f, size_t len, uint8_t *layer, uint32_t *baud)

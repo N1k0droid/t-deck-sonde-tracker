@@ -12,6 +12,8 @@
 
 // One TLS session at a time across the tasks (uploads, internet reads, prediction server): each session
 // takes some 40 KB of heap. Declare it before the client, so the client is gone before the lock is let go.
+// Since 0.94-beta6 that heap is PSRAM (tlsCalloc in main.cpp), so the live feed of netsvc.cpp keeps its own
+// session open beside these without taking the lock (it would hold it for hours).
 inline SemaphoreHandle_t tls_session_mutex()
 {
     static SemaphoreHandle_t m = xSemaphoreCreateMutex();
